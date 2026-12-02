@@ -4,8 +4,6 @@ import { dirname, join } from "node:path";
 
 import type { Ui } from "@bunizao/cli-kit";
 import { CliError } from "./errors.js";
-import type { EdClient } from "./ed/client.js";
-import type { UserWithCourses } from "./ed/models.js";
 import { ED_REGIONS, isEdRegion, parseRegion, type EdRegion } from "./regions.js";
 
 // The region is unknown until a token has been tried, so without one point at AU and name the others.
@@ -105,22 +103,7 @@ export async function saveToken(token: string, tokenFile = defaultTokenFile(), r
   }
 }
 
-/**
- * A token is valid in exactly one Ed region, so ask all of them and keep the one that answers.
- * Zero or several answers are "undetected": the caller falls back to asking the person.
- */
-export async function detectRegion(
-  token: string,
-  createClient: (token: string, region: EdRegion) => Promise<Pick<EdClient, "fetchUser">>
-): Promise<{ region: EdRegion; user: UserWithCourses } | "undetected"> {
-  const regions = Object.keys(ED_REGIONS) as EdRegion[];
-  const results = await Promise.allSettled(regions.map(async (region) => (await createClient(token, region)).fetchUser()));
-  const accepted = regions.flatMap((region, index) => {
-    const result = results[index]!;
-    return result.status === "fulfilled" ? [{ region, user: result.value }] : [];
-  });
-  return accepted.length === 1 ? accepted[0]! : "undetected";
-}
+export { detectRegion } from "./ed/regions.js";
 
 export async function promptEdRegion(ui: Ui): Promise<EdRegion> {
   return ui.select("Which Ed region?", Object.entries(ED_REGIONS).map(([value, region]) => ({
