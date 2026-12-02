@@ -46,7 +46,7 @@
     "build:widget": "node scripts/build-widget.mjs"
   },
   "dependencies": {
-    "@bunizao/cli-kit": "^0.9.0",
+    "@bunizao/cli-kit": "github:bunizao/cli-kit#9a2c80dc2aaebc3f4f794a142c9000ea651d670b",
     "@modelcontextprotocol/ext-apps": "^2.0.0",
     "@modelcontextprotocol/sdk": "1.32.1",
     "@modelcontextprotocol/server": "2.3.1",
