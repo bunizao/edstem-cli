@@ -103,7 +103,7 @@ export class EdstemOAuthProvider {
     this.config = dependencies.config.oauth;
     this.apiBaseUrl = dependencies.config.apiBaseUrl;
     this.credentials = dependencies.credentials;
-    this.icon = dependencies.icon ?? (() => siteIcon(this.apiBaseUrl));
+    this.icon = dependencies.icon ?? (() => siteIcon(this.apiBaseUrl, { timeoutMs: 1500 }));
     this.logger = dependencies.logger;
     this.resourceUrl = resourceUrlFromServerUrl(this.config.mcpServerUrl);
     this.store = dependencies.store;
@@ -122,13 +122,13 @@ export class EdstemOAuthProvider {
     const requestedScopes = normalizeRequestedScopes(params.scopes, this.config);
     const canReuseSession = session ? canContinueWithSession(this.credentials, session.userId) : false;
     const csrf = ensureCsrfToken(request.headers.cookie);
-    const icon = await this.icon();
 
     if (csrf.cookie) {
       res.setHeader("Set-Cookie", buildCsrfCookie(this.config, csrf.cookie));
     }
 
     if (request.method !== "POST") {
+      const icon = await this.icon();
       res
         .status(200)
         .type("html")
@@ -150,6 +150,7 @@ export class EdstemOAuthProvider {
     }
 
     if (!validateCsrfToken(request.headers.cookie, getFormField(request.body?.csrf_token))) {
+      const icon = await this.icon();
       res.status(403).type("html").send(
         renderAuthorizePage(
           client,
@@ -208,6 +209,7 @@ export class EdstemOAuthProvider {
         "oauth authorize denied"
       );
 
+      const icon = await this.icon();
       res.status(statusCode).type("html").send(
         renderAuthorizePage(
           client,
@@ -310,7 +312,6 @@ export class EdstemOAuthProvider {
   }
 
   async verifyAccessToken(token: string): Promise<AuthInfo> {
-    this.store.pruneExpired();
     const record = this.store.getAccessToken(token);
     if (!record || record.expiresAt <= Date.now()) {
       throw new InvalidGrantError("Invalid or expired access token");
@@ -321,7 +322,7 @@ export class EdstemOAuthProvider {
       expiresAt: Math.floor(record.expiresAt / 1000),
       extra: {
         displayName: record.displayName,
-        email: this.users.getById(record.userId).email,
+        email: record.username,
         userId: record.userId
       },
       resource: record.resource ? new URL(record.resource) : undefined,

@@ -28,10 +28,19 @@ export interface ConnectionStatus {
 export class CredentialsService {
   private readonly config: AppConfig;
   private readonly repository: CredentialsRepository;
+  private readonly revisions = new Map<number, number>();
 
   constructor(repository: CredentialsRepository, config: AppConfig) {
     this.repository = repository;
     this.config = config;
+  }
+
+  getRevision(userId: number): number {
+    return this.revisions.get(userId) ?? 0;
+  }
+
+  private bumpRevision(userId: number): void {
+    this.revisions.set(userId, (this.revisions.get(userId) ?? 0) + 1);
   }
 
   async connect(userId: number, token: string): Promise<CredentialRecord> {
@@ -66,12 +75,14 @@ export class CredentialsService {
       lastVerifiedAt,
       userId
     });
+    this.bumpRevision(userId);
 
     return this.requireRecord(userId);
   }
 
   delete(userId: number): void {
     this.repository.delete(userId);
+    this.bumpRevision(userId);
   }
 
   getConnectionStatus(userId: number): ConnectionStatus {
@@ -106,6 +117,7 @@ export class CredentialsService {
 
   markInvalid(userId: number): void {
     this.repository.markInvalid(userId);
+    this.bumpRevision(userId);
   }
 
   private decryptRecord(record: CredentialRecord): string {

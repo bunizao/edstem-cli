@@ -1,4 +1,5 @@
 import { EdApiError, EdAuthExpiredError, EdClient } from "../../ed/client.js";
+import type { UserWithCourses } from "../../ed/models.js";
 
 const INVALID_TOKEN_MESSAGE =
   "Invalid or expired Ed API token. Regenerate it at https://edstem.org/settings/api-tokens.";
@@ -7,6 +8,7 @@ export interface VerifiedEdIdentity {
   edUserEmail: string;
   edUserId: number;
   edUserName: string;
+  userWithCourses?: UserWithCourses;
 }
 
 export class EdTokenInvalidError extends Error {
@@ -35,11 +37,13 @@ export async function verifyEdToken(
   apiBaseUrl: string
 ): Promise<VerifiedEdIdentity> {
   try {
-    const { user } = await new EdClient({ apiBaseUrl, token }).fetchUser();
+    const userWithCourses = await new EdClient({ apiBaseUrl, token }).fetchUser();
+    const { user } = userWithCourses;
     return {
       edUserEmail: user.email,
       edUserId: user.id,
       edUserName: user.name,
+      userWithCourses,
     };
   } catch (error) {
     if (error instanceof EdAuthExpiredError) {

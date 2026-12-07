@@ -325,6 +325,223 @@ describe("Cloudflare Worker token verification cache", () => {
     const afterEviction = await fetchWorker(listToolsRequest("revoked-token"), env);
     expect(afterEviction.status).toBe(401);
   });
+
+  it("reuses UserWithCourses from verifyEdToken on cold tool calls without a second /api/user request", async () => {
+    const fakeEd = await startFakeEdServer([edUser("cold-single-fetch-token")]);
+    cleanups.push(fakeEd.close);
+    const verifications = countUserFetches(cleanups);
+    const env = { ED_API_BASE_URL: fakeEd.baseUrl };
+
+    const res = await fetchWorker(
+      modernRequest(
+        "tools/call",
+        {
+          _meta: CLIENT_META,
+          arguments: { includeArchived: false },
+          name: "list_courses"
+        },
+        {
+          Authorization: "Bearer cold-single-fetch-token",
+          "Mcp-Name": "list_courses"
+        }
+      ),
+      env
+    );
+    expect(res.status).toBe(200);
+    expect(verifications.count).toBe(1);
+  });
+
+  it("isolates verified token cache entries by ED_API_BASE_URL across regions", async () => {
+    const fakeEdA = await startFakeEdServer([edUser("region-scoped-token", 101)]);
+    const fakeEdB = await startFakeEdServer([edUser("other-region-token", 202)]);
+    cleanups.push(fakeEdA.close, fakeEdB.close);
+
+    // Valid on region A -> cached under region A's apiBaseUrl
+    const okA = await fetchWorker(listToolsRequest("region-scoped-token"), { ED_API_BASE_URL: fakeEdA.baseUrl });
+    expect(okA.status).toBe(200);
+
+    // Same token against region B (where it is invalid) MUST NOT hit region A's cache!
+    const failB = await fetchWorker(listToolsRequest("region-scoped-token"), { ED_API_BASE_URL: fakeEdB.baseUrl });
+    expect(failB.status).toBe(401);
+  });
+
+  it("attaches CORS headers alongside WWW-Authenticate on early 401 responses", async () => {
+    const res = await fetchWorker(
+      modernRequest("tools/list", { _meta: CLIENT_META }, { Origin: "https://app.example.com" }),
+      { ED_API_BASE_URL: "https://edstem.org/api/" }
+    );
+    expect(res.status).toBe(401);
+    expect(res.headers.get("www-authenticate")).toContain("Bearer");
+    expect(res.headers.get("access-control-allow-origin")).toBe("*");
+
+    const restricted = await fetchWorker(
+      modernRequest("tools/list", { _meta: CLIENT_META }, { Origin: "https://allowed.example.com" }),
+      { ED_API_BASE_URL: "https://edstem.org/api/", MCP_ALLOWED_ORIGIN_HOSTNAMES: "allowed.example.com" }
+    );
+    expect(restricted.status).toBe(401);
+    expect(restricted.headers.get("access-control-allow-origin")).toBe("https://allowed.example.com");
+
+    const blocked = await fetchWorker(
+      modernRequest("tools/list", { _meta: CLIENT_META }, { Origin: "https://evil.example.com" }),
+      { ED_API_BASE_URL: "https://edstem.org/api/", MCP_ALLOWED_ORIGIN_HOSTNAMES: "allowed.example.com" }
+    );
+    expect(blocked.status).toBe(401);
+    expect(blocked.headers.get("access-control-allow-origin")).toBeNull();
+
+    // Extension wildcard allowlists (moz-extension://*, chrome-extension://*) must match preflight on early 401/503
+    const mozExt401 = await fetchWorker(
+      modernRequest("tools/list", { _meta: CLIENT_META }, { Origin: "moz-extension://1234-abcd" }),
+      {
+        ED_API_BASE_URL: "https://edstem.org/api/",
+        MCP_ALLOWED_ORIGIN_HOSTNAMES: "moz-extension://*,chrome-extension://*",
+      }
+    );
+    expect(mozExt401.status).toBe(401);
+    expect(mozExt401.headers.get("www-authenticate")).toContain("Bearer");
+    expect(mozExt401.headers.get("access-control-allow-origin")).toBe("moz-extension://1234-abcd");
+    expect(mozExt401.headers.get("vary")).toContain("Origin");
+
+    const brokenEd = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch() {
+        return new Response("upstream down", { status: 500 });
+      }
+    });
+    cleanups.push(async () => { brokenEd.stop(true); });
+    const chromeExt503 = await fetchWorker(
+      modernRequest(
+        "tools/list",
+        { _meta: CLIENT_META },
+        { Authorization: "Bearer some-token", Origin: "chrome-extension://ghijklmnop" }
+      ),
+      {
+        ED_API_BASE_URL: `http://127.0.0.1:${brokenEd.port}/api/`,
+        MCP_ALLOWED_ORIGIN_HOSTNAMES: "moz-extension://*,chrome-extension://*",
+      }
+    );
+    expect(chromeExt503.status).toBe(503);
+    expect(chromeExt503.headers.get("access-control-allow-origin")).toBe("chrome-extension://ghijklmnop");
+
+    // MCP_ALLOWED_ORIGIN_HOSTNAMES="*" must match between main MCP handler (200) and early 401 (ACAO: *)
+    const fakeEdWild = await startFakeEdServer([edUser("wildcard-origin-token")]);
+    cleanups.push(fakeEdWild.close);
+    const wildEnv = {
+      ED_API_BASE_URL: fakeEdWild.baseUrl,
+      MCP_ALLOWED_ORIGIN_HOSTNAMES: "*",
+    };
+    const wild401 = await fetchWorker(
+      modernRequest("tools/list", { _meta: CLIENT_META }, { Origin: "https://any-app.example.com" }),
+      wildEnv
+    );
+    expect(wild401.status).toBe(401);
+    expect(wild401.headers.get("access-control-allow-origin")).toBe("*");
+
+    const wild200 = await fetchWorker(
+      modernRequest(
+        "tools/list",
+        { _meta: CLIENT_META },
+        { Authorization: "Bearer wildcard-origin-token", Origin: "https://any-app.example.com" }
+      ),
+      wildEnv
+    );
+    expect(wild200.status).toBe(200);
+  });
+
+  it("invalidates replacement client read caches when a paused write finishes across client TTL expiry", async () => {
+    let threadVersion = 1;
+    let threadFetches = 0;
+    let replyStarted!: () => void;
+    const replyStartedP = new Promise<void>((r) => { replyStarted = r; });
+    let releaseReply!: () => void;
+    const replyGate = new Promise<void>((r) => { releaseReply = r; });
+
+    const fakeEd = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      async fetch(req) {
+        const url = new URL(req.url);
+        if (url.pathname === "/api/user") {
+          return Response.json({
+            courses: [{ course: { code: "CS101", id: 100, name: "Intro", status: "active" }, role: { role: "student" } }],
+            user: { avatar: "", course_role: "student", email: "ada@example.com", id: 101, name: "Ada", role: "student" },
+          });
+        }
+        if (url.pathname === "/api/threads/500" && req.method === "GET") {
+          threadFetches += 1;
+          return Response.json({
+            thread: {
+              answers: [], category: "General", comments: [], content: "", course_id: 100,
+              created_at: "2026-09-01T00:00:00Z", document: `Body v${threadVersion}`, id: 500,
+              number: 1, title: `Title v${threadVersion}`, type: "post", user_id: 101,
+            },
+            users: [{ course_role: "student", email: "ada@example.com", id: 101, name: "Ada" }],
+          });
+        }
+        if (url.pathname === "/api/threads/500/comments" && req.method === "POST") {
+          replyStarted();
+          await replyGate;
+          threadVersion = 2;
+          return Response.json({
+            comment: { content: "", created_at: "2026-09-02T00:00:00Z", document: "Reply", id: 701, thread_id: 500, type: "comment", user_id: 101 },
+          });
+        }
+        return new Response("Not found", { status: 404 });
+      },
+    });
+    cleanups.push(async () => { fakeEd.stop(true); });
+
+    // Very short client TTL (50ms) so the cached EdClient rotates while reply_thread is paused
+    const env = {
+      ED_API_BASE_URL: `http://127.0.0.1:${fakeEd.port}/api/`,
+      MCP_ALLOW_POSTING: "1",
+      MCP_TOKEN_CACHE_TTL_SECONDS: "0.05",
+    };
+    const token = "paused-write-rotation-token";
+
+    // Start paused reply_thread on client #1
+    const replyPromise = fetchWorker(
+      modernRequest(
+        "tools/call",
+        { _meta: CLIENT_META, arguments: { as: "comment", body: "Reply", threadId: 500 }, name: "reply_thread" },
+        { Authorization: `Bearer ${token}`, "Mcp-Name": "reply_thread" }
+      ),
+      env
+    );
+    await replyStartedP;
+
+    // Wait past client #1's 50ms TTL, then issue a read_thread that creates replacement client #2 and caches v1
+    await new Promise((r) => setTimeout(r, 80));
+    const readV1 = await fetchWorker(
+      modernRequest(
+        "tools/call",
+        { _meta: CLIENT_META, arguments: { threadId: 500 }, name: "read_thread" },
+        { Authorization: `Bearer ${token}`, "Mcp-Name": "read_thread" }
+      ),
+      env
+    );
+    expect(readV1.status).toBe(200);
+    expect(await readV1.text()).toContain("Title v1");
+    expect(threadFetches).toBe(1);
+
+    // Finish reply_thread on old client #1 -> MUST invalidate replacement client #2's cache too!
+    releaseReply();
+    const replyRes = await replyPromise;
+    expect(replyRes.status).toBe(200);
+
+    // Immediate next read_thread on client #2 MUST NOT serve stale v1; it must fetch live v2
+    const readV2 = await fetchWorker(
+      modernRequest(
+        "tools/call",
+        { _meta: CLIENT_META, arguments: { threadId: 500 }, name: "read_thread" },
+        { Authorization: `Bearer ${token}`, "Mcp-Name": "read_thread" }
+      ),
+      env
+    );
+    expect(readV2.status).toBe(200);
+    expect(await readV2.text()).toContain("Title v2");
+    expect(threadFetches).toBe(2);
+  });
 });
 
 function edUser(token: string, id = 101) {

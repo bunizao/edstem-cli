@@ -87,6 +87,14 @@ describe("security hardening", () => {
       authorization_servers: [runtime.config.oauth.issuerUrl.href],
       resource: runtime.config.oauth.mcpServerUrl.href
     });
+
+    const etag = rootResponse.headers.get("etag");
+    expect(etag).toBeTruthy();
+    expect(rootResponse.headers.get("cache-control")).toContain("max-age=");
+    const notModified = await fetch(`${app.baseUrl}/.well-known/oauth-protected-resource`, {
+      headers: { "If-None-Match": etag! }
+    });
+    expect(notModified.status).toBe(304);
   });
 
   it("clears expired session cookies on protected pages", async () => {

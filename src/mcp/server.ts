@@ -14,7 +14,6 @@ import type { LessonFile } from "../ed/models.js";
 import { EdInputError } from "../ed/operations.js";
 import { VERSION } from "../version.js";
 import { toolDescription } from "./catalog.js";
-import { WIDGET_HTML } from "./widget-html.generated.js";
 import {
   buildForumCatchup,
   buildLessonGuide,
@@ -26,6 +25,74 @@ import {
 // Annotations come from the catalog: only Ed is reached, so openWorldHint is false everywhere.
 const READ_ONLY = toolDefinition(ED_OPERATIONS[0]!).annotations;
 const FILE_OPERATIONS: ReadonlySet<string> = new Set(["list_lesson_files", "list_thread_files"]);
+
+type ToolMode = "read" | "write" | "post";
+
+const OPERATION_SPECS = ED_OPERATIONS.map((operation) => ({
+  annotations: toolDefinition(operation).annotations,
+  config: {
+    annotations: toolDefinition(operation).annotations,
+    description: operation.description!,
+    title: operation.title!,
+  },
+  isEmpty: isEmptyObject(operation.input),
+  isFileOp: FILE_OPERATIONS.has(operation.name),
+  mode: (!operation.mutates ? "read" : POSTING_OPERATIONS.has(operation.name) ? "post" : "write") as ToolMode,
+  operation,
+}));
+
+const TRIAGE_PROMPT_SCHEMA = z.object({
+  courseId: z.string().describe(
+    "Ed course ID, or the course code exactly as Ed shows it (see list_courses)."
+  ),
+  limit: z.string().optional().describe(
+    "Maximum threads to triage, capped at 100; defaults to 30."
+  ),
+});
+
+const TEACH_PROMPT_SCHEMA = z.object({
+  courseId: z.string().describe(
+    "Ed course ID, the unit code as Ed shows it, or part of the unit name (see list_courses)."
+  ),
+  lesson: z.string().describe("Words from the lesson or module title, for example a topic name."),
+});
+
+const FORUM_CATCHUP_SCHEMA = z.object({
+  courseId: COURSE_REFERENCE,
+  days: z.number().int().min(1).max(60).optional().default(14).describe(
+    "How many days back to look; defaults to 14."
+  ),
+});
+
+const THREAD_ACTIVITY_SCHEMA = z.object({
+  courseId: COURSE_REFERENCE,
+  weeks: z.number().int().min(1).max(26).optional().default(12).describe(
+    "How many weeks back to chart; defaults to 12."
+  ),
+});
+
+const LESSON_PROGRESS_SCHEMA = z.object({ courseId: COURSE_REFERENCE });
+
+const LESSON_GUIDE_SCHEMA = z.object({
+  lessonId: LESSON_ID,
+  quiz: z.array(z.object({
+    answer: z.number().int().min(0).describe("Zero-based index of the correct option."),
+    options: z.array(z.string().trim().min(1).max(200)).min(2).max(5).describe(
+      "Two to five answer choices, shown in this order."
+    ),
+    question: z.string().trim().min(1).max(400).describe("The question, in one or two sentences."),
+    section: z.number().int().min(0).describe("Zero-based index of the section this question tests."),
+    why: z.string().trim().min(1).max(300).describe("One line on why the answer is right."),
+  })).max(8).optional().default([]).describe(
+    "Practice questions you wrote; never the lesson's own Ed quiz questions."
+  ),
+  sections: z.array(z.object({
+    points: z.array(z.string().trim().min(1).max(300)).min(1).max(5).describe(
+      "Two to four short key points, each a full sentence."
+    ),
+    title: z.string().trim().min(1).max(80).describe("Short section heading."),
+  })).min(1).max(8).describe("The guide, in teaching order."),
+});
 
 export interface McpToolContext {
   http?: {
@@ -44,11 +111,13 @@ export interface EdMcpRuntime {
     context: McpToolContext
   ) => { extra?: Record<string, unknown>; message: string; type: string } | undefined;
   onAuthExpired?: (context: McpToolContext) => void | Promise<void>;
+  onMutation?: (context: McpToolContext, client: EdClient) => void | Promise<void>;
   /** Register the interactive show_* tools; defaults to true. */
   widgets?: boolean;
 }
 
 const WIDGET_URI = "ui://edstem/widget.html";
+const WIDGET_UI_META = { _meta: { ui: { resourceUri: WIDGET_URI } } };
 /**
  * The widget payload rides in the result's _meta, not structuredContent: ChatGPT
  * shows structuredContent to the model, and the text content already covers it.
@@ -64,6 +133,29 @@ const SERVER_INSTRUCTIONS = [
   "Use list_* and read_* instead when the user asks for plain text or you need specific fields.",
 ].join(" ");
 
+const cachedToolsListByWidgets = new Map<boolean, unknown>();
+
+function memoizeToolsList(server: McpServer, widgets: boolean): void {
+  const internal = server.server as unknown as {
+    _requestHandlers?: Map<string, (...args: unknown[]) => unknown>;
+  };
+  const original = internal._requestHandlers?.get("tools/list");
+  if (typeof original !== "function") return;
+  internal._requestHandlers!.set("tools/list", (...args: unknown[]) => {
+    const cached = cachedToolsListByWidgets.get(widgets);
+    if (cached !== undefined) return cached;
+    const result = original(...args);
+    if (result && typeof (result as Promise<unknown>).then === "function") {
+      return (result as Promise<unknown>).then((resolved) => {
+        cachedToolsListByWidgets.set(widgets, resolved);
+        return resolved;
+      });
+    }
+    cachedToolsListByWidgets.set(widgets, result);
+    return result;
+  });
+}
+
 export function createEdMcpServer(runtime: EdMcpRuntime): McpServer {
   const widgets = runtime.widgets !== false;
   const server = new McpServer(
@@ -72,17 +164,15 @@ export function createEdMcpServer(runtime: EdMcpRuntime): McpServer {
   );
 
   // Every data tool comes from the Operation catalog that edstem-cli/core publishes.
-  for (const operation of ED_OPERATIONS) {
-    const { annotations } = toolDefinition(operation);
-    const mode: ToolMode = !operation.mutates ? "read" : POSTING_OPERATIONS.has(operation.name) ? "post" : "write";
+  for (const spec of OPERATION_SPECS) {
+    const { config, isEmpty, isFileOp, mode, operation } = spec;
     const call = (input: Record<string, unknown>, extra: McpToolContext) => runTool(runtime, extra, mode, async (client) => {
       const result = await operation.run(client, input);
       if (typeof result === "string") return textResult(result);
-      return FILE_OPERATIONS.has(operation.name) ? fileLinksResult(result as LessonFile[]) : result;
+      return isFileOp ? fileLinksResult(result as LessonFile[]) : result;
     });
-    const config = { annotations, description: operation.description!, title: operation.title! };
     // A tool without arguments registers without a schema, so tools/list keeps its plain empty object.
-    if (isEmptyObject(operation.input)) {
+    if (isEmpty) {
       server.registerTool(operation.name, config, (extra) => call({}, extra));
     } else {
       server.registerTool(operation.name, { ...config, inputSchema: operation.input }, (input, extra) => call(input, extra));
@@ -92,14 +182,7 @@ export function createEdMcpServer(runtime: EdMcpRuntime): McpServer {
   server.registerPrompt(
     "triage_unanswered",
     {
-      argsSchema: z.object({
-        courseId: z.string().describe(
-          "Ed course ID, or the course code exactly as Ed shows it (see list_courses)."
-        ),
-        limit: z.string().optional().describe(
-          "Maximum threads to triage, capped at 100; defaults to 30."
-        ),
-      }),
+      argsSchema: TRIAGE_PROMPT_SCHEMA,
       description: "Triage the unanswered threads of one course into a table of next steps.",
       title: "Triage unanswered threads",
     },
@@ -115,30 +198,29 @@ export function createEdMcpServer(runtime: EdMcpRuntime): McpServer {
     registerWidgets(server, runtime);
   }
 
+  memoizeToolsList(server, widgets);
   return server;
 }
 
 function registerWidgets(server: McpServer, runtime: EdMcpRuntime): void {
+  // Lazy-load the 528 KB bundled widget HTML only when an MCP App host actually reads it.
   registerAppResource(
     server,
     "Ed widget",
     WIDGET_URI,
     { description: "Interactive views for the show_* tools." },
-    async () => ({
-      contents: [{ mimeType: RESOURCE_MIME_TYPE, text: WIDGET_HTML, uri: WIDGET_URI }],
-    })
+    async () => {
+      const { WIDGET_HTML } = await import("./widget-html.generated.js");
+      return {
+        contents: [{ mimeType: RESOURCE_MIME_TYPE, text: WIDGET_HTML, uri: WIDGET_URI }],
+      };
+    }
   );
-  const ui = { _meta: { ui: { resourceUri: WIDGET_URI } } };
 
   server.registerPrompt(
     "teach_lesson",
     {
-      argsSchema: z.object({
-        courseId: z.string().describe(
-          "Ed course ID, the unit code as Ed shows it, or part of the unit name (see list_courses)."
-        ),
-        lesson: z.string().describe("Words from the lesson or module title, for example a topic name."),
-      }),
+      argsSchema: TEACH_PROMPT_SCHEMA,
       description: "Teach one lesson as a step-through guide with a short practice quiz.",
       title: "Teach me a lesson",
     },
@@ -154,15 +236,10 @@ function registerWidgets(server: McpServer, runtime: EdMcpRuntime): void {
     server,
     "show_forum_catchup",
     {
-      ...ui,
+      ...WIDGET_UI_META,
       annotations: READ_ONLY,
       description: toolDescription("show_forum_catchup"),
-      inputSchema: z.object({
-        courseId: COURSE_REFERENCE,
-        days: z.number().int().min(1).max(60).optional().default(14).describe(
-          "How many days back to look; defaults to 14."
-        ),
-      }),
+      inputSchema: FORUM_CATCHUP_SCHEMA,
       title: "Catch up on the forum",
     },
     async ({ courseId, days }, extra) => runTool(runtime, extra, "read", async (client) =>
@@ -174,15 +251,10 @@ function registerWidgets(server: McpServer, runtime: EdMcpRuntime): void {
     server,
     "show_thread_activity",
     {
-      ...ui,
+      ...WIDGET_UI_META,
       annotations: READ_ONLY,
       description: toolDescription("show_thread_activity"),
-      inputSchema: z.object({
-        courseId: COURSE_REFERENCE,
-        weeks: z.number().int().min(1).max(26).optional().default(12).describe(
-          "How many weeks back to chart; defaults to 12."
-        ),
-      }),
+      inputSchema: THREAD_ACTIVITY_SCHEMA,
       title: "Chart forum activity",
     },
     async ({ courseId, weeks }, extra) => runTool(runtime, extra, "read", async (client) =>
@@ -194,10 +266,10 @@ function registerWidgets(server: McpServer, runtime: EdMcpRuntime): void {
     server,
     "show_lesson_progress",
     {
-      ...ui,
+      ...WIDGET_UI_META,
       annotations: READ_ONLY,
       description: toolDescription("show_lesson_progress"),
-      inputSchema: z.object({ courseId: COURSE_REFERENCE }),
+      inputSchema: LESSON_PROGRESS_SCHEMA,
       title: "Show lesson progress",
     },
     async ({ courseId }, extra) => runTool(runtime, extra, "read", async (client) =>
@@ -209,29 +281,10 @@ function registerWidgets(server: McpServer, runtime: EdMcpRuntime): void {
     server,
     "show_lesson_guide",
     {
-      ...ui,
+      ...WIDGET_UI_META,
       annotations: READ_ONLY,
       description: toolDescription("show_lesson_guide"),
-      inputSchema: z.object({
-        lessonId: LESSON_ID,
-        quiz: z.array(z.object({
-          answer: z.number().int().min(0).describe("Zero-based index of the correct option."),
-          options: z.array(z.string().trim().min(1).max(200)).min(2).max(5).describe(
-            "Two to five answer choices, shown in this order."
-          ),
-          question: z.string().trim().min(1).max(400).describe("The question, in one or two sentences."),
-          section: z.number().int().min(0).describe("Zero-based index of the section this question tests."),
-          why: z.string().trim().min(1).max(300).describe("One line on why the answer is right."),
-        })).max(8).optional().default([]).describe(
-          "Practice questions you wrote; never the lesson's own Ed quiz questions."
-        ),
-        sections: z.array(z.object({
-          points: z.array(z.string().trim().min(1).max(300)).min(1).max(5).describe(
-            "Two to four short key points, each a full sentence."
-          ),
-          title: z.string().trim().min(1).max(80).describe("Short section heading."),
-        })).min(1).max(8).describe("The guide, in teaching order."),
-      }),
+      inputSchema: LESSON_GUIDE_SCHEMA,
       title: "Teach a lesson",
     },
     async (input, extra) => runTool(runtime, extra, "read", async (client) =>
@@ -294,7 +347,11 @@ async function runTool(
     );
   }
   try {
-    const result = await action(await runtime.getClient(context));
+    const client = await runtime.getClient(context);
+    const result = await action(client);
+    if (mode !== "read") {
+      await runtime.onMutation?.(context, client);
+    }
     return isToolResult(result) ? result : jsonResult(result);
   } catch (error) {
     const mapped = runtime.mapError?.(error, context);
@@ -319,8 +376,6 @@ async function runTool(
     return jsonError("EDSTEM_UPSTREAM_ERROR", message);
   }
 }
-
-type ToolMode = "read" | "write" | "post";
 
 type ToolResult = {
   content: Array<
