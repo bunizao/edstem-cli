@@ -568,6 +568,7 @@ function parseLessonQuestion(data: Record<string, unknown>): LessonQuestion {
   return {
     answers: asArray(question.answers).map((value) => asString(value)),
     content: asString(question.content),
+    ...(typeof question.template === "string" ? { template: question.template } : {}),
     explanation: asString(question.explanation),
     id: asInt(data.id),
     index: asInt(data.index),
