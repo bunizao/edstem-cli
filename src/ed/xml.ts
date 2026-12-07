@@ -274,14 +274,76 @@ export function extractEdFileTags(source: string): EdFileTag[] {
   return results;
 }
 
-interface RenderFrame {
-  attrs: Record<string, string> | null;
-  listItems?: string[];
-  tag: string;
+interface TextSegment {
+  code: boolean;
   text: string;
 }
 
+interface RenderFrame {
+  attrs: Record<string, string> | null;
+  listItems?: TextSegment[][];
+  parts: TextSegment[];
+  tag: string;
+}
+
 const ATTRS_NEEDED = new Set(["heading", "list", "link", "a", "file"]);
+
+function pushSegment(parts: TextSegment[], text: string, code: boolean): void {
+  if (!text) return;
+  const last = parts[parts.length - 1];
+  if (last && last.code === code) {
+    last.text += text;
+  } else {
+    parts.push({ code, text });
+  }
+}
+
+function appendSegments(target: TextSegment[], source: TextSegment[]): void {
+  for (const seg of source) {
+    pushSegment(target, seg.text, seg.code);
+  }
+}
+
+function concatSegments(parts: TextSegment[]): string {
+  if (parts.length === 0) return "";
+  if (parts.length === 1) return parts[0]!.text;
+  let out = "";
+  for (const seg of parts) out += seg.text;
+  return out;
+}
+
+function trimProseEdges(parts: TextSegment[]): TextSegment[] {
+  const result: TextSegment[] = [];
+  for (const seg of parts) {
+    if (seg.text) result.push({ code: seg.code, text: seg.text });
+  }
+  while (result.length > 0 && !result[0]!.code) {
+    const trimmed = result[0]!.text.trimStart();
+    if (trimmed) {
+      result[0] = { code: false, text: trimmed };
+      break;
+    }
+    result.shift();
+  }
+  while (result.length > 0 && !result[result.length - 1]!.code) {
+    const last = result[result.length - 1]!;
+    const trimmed = last.text.trimEnd();
+    if (trimmed) {
+      result[result.length - 1] = { code: false, text: trimmed };
+      break;
+    }
+    result.pop();
+  }
+  return result;
+}
+
+function cleanProseText(text: string): string {
+  // Preserve ZWJ (\u200D) and ZWNJ (\u200C) for emoji sequences and scripts; strip only
+  // zero-width space, BOM, soft hyphen, and replace NBSP with a plain space in prose.
+  return text
+    .replace(/\u00a0/g, " ")
+    .replace(/[\u200B\uFEFF\u00AD]/g, "");
+}
 
 function renderFileTag(attrs: Record<string, string> | null): string {
   const url = attrs?.url ?? "";
@@ -291,25 +353,29 @@ function renderFileTag(attrs: Record<string, string> | null): string {
 
 /**
  * Single-pass stack-based renderer for Ed XML documents -> Markdown.
- * Matches the exact output of the previous node-html-parser implementation.
+ * Matches the exact output of the previous node-html-parser implementation while
+ * preserving inline and fenced code verbatim.
  */
 export function renderEdXmlToMarkdown(source: string, headingOffset = 0): string {
-  const stack: RenderFrame[] = [{ attrs: null, tag: "#root", text: "" }];
+  const stack: RenderFrame[] = [{ attrs: null, parts: [], tag: "#root" }];
   let inPre = false;
+  let codeDepth = 0;
   const len = source.length;
   let pos = 0;
 
   const appendText = (chunk: string): void => {
     if (!chunk) return;
-    stack[stack.length - 1]!.text += chunk;
+    const isCode = inPre || codeDepth > 0;
+    const text = isCode ? chunk : cleanProseText(chunk);
+    if (!text) return;
+    pushSegment(stack[stack.length - 1]!.parts, text, isCode);
   };
 
   const renderVoid = (tag: string, attrs: Record<string, string> | null): string => {
     if (tag === "break" || tag === "br") return "\n";
     if (tag === "file") return renderFileTag(attrs);
     if (tag === "link" || tag === "a") {
-      const href = attrs?.href ?? attrs?.url ?? "";
-      return href ? `[${href}](${href})` : "";
+      return attrs?.href ?? attrs?.url ?? "";
     }
     return "";
   };
@@ -317,51 +383,90 @@ export function renderEdXmlToMarkdown(source: string, headingOffset = 0): string
   const closeFrame = (frame: RenderFrame): void => {
     if (frame.tag === "pre") {
       inPre = false;
+    } else if (frame.tag === "code" && codeDepth > 0) {
+      codeDepth -= 1;
     }
     const parent = stack[stack.length - 1]!;
     const tag = frame.tag;
-    const content = frame.text;
-    let rendered: string;
+
+    if (tag === "list-item") {
+      if (parent.tag === "list") {
+        (parent.listItems ??= []).push(frame.parts);
+        return;
+      }
+      if (parent.tag !== "list") {
+        appendSegments(parent.parts, frame.parts);
+      }
+      return;
+    }
+
+    if (parent.tag === "list") {
+      return;
+    }
+
     if (tag === "document") {
-      rendered = content;
+      appendSegments(parent.parts, frame.parts);
     } else if (tag === "paragraph") {
-      rendered = `${content.trim()}\n\n`;
+      appendSegments(parent.parts, trimProseEdges(frame.parts));
+      pushSegment(parent.parts, "\n\n", false);
     } else if (tag === "heading") {
       const level = Math.min(6, Math.max(1, Number(frame.attrs?.level) || 1) + headingOffset);
-      rendered = `${"#".repeat(level)} ${content.trim()}\n\n`;
+      pushSegment(parent.parts, `${"#".repeat(level)} `, false);
+      appendSegments(parent.parts, trimProseEdges(frame.parts));
+      pushSegment(parent.parts, "\n\n", false);
     } else if (tag === "list") {
       const ordered = frame.attrs?.style === "number" || frame.attrs?.type === "ordered";
       const items = frame.listItems ?? [];
-      rendered = `${items.map((body, index) => {
+      for (let index = 0; index < items.length; index += 1) {
+        if (index > 0) pushSegment(parent.parts, "\n", false);
         const marker = ordered ? `${index + 1}.` : "-";
-        return `${marker} ${body.trim().replace(/\n/g, "\n  ")}`;
-      }).join("\n")}\n\n`;
-    } else if (tag === "list-item") {
-      if (parent.tag === "list") {
-        (parent.listItems ??= []).push(content);
-        return;
+        pushSegment(parent.parts, `${marker} `, false);
+        for (const seg of trimProseEdges(items[index]!)) {
+          pushSegment(parent.parts, seg.text.replace(/\n/g, "\n  "), seg.code);
+        }
       }
-      rendered = content;
+      pushSegment(parent.parts, "\n\n", false);
     } else if (tag === "link" || tag === "a") {
       const href = frame.attrs?.href ?? frame.attrs?.url ?? "";
-      rendered = href ? `[${content.trim() || href}](${href})` : content;
+      const label = concatSegments(frame.parts).trim();
+      if (!href) {
+        appendSegments(parent.parts, frame.parts);
+      } else if (label && label !== href) {
+        pushSegment(parent.parts, "[", false);
+        appendSegments(parent.parts, trimProseEdges(frame.parts));
+        pushSegment(parent.parts, `](${href})`, false);
+      } else {
+        pushSegment(parent.parts, href, false);
+      }
     } else if (tag === "file") {
       // Discard any child fallback text inside <file>...</file> to match node-html-parser behavior.
-      rendered = renderFileTag(frame.attrs);
+      pushSegment(parent.parts, renderFileTag(frame.attrs), false);
     } else if (tag === "code") {
-      rendered = `\`${content.trim()}\``;
+      const content = concatSegments(frame.parts);
+      if (content.trim()) {
+        pushSegment(parent.parts, `\`${content}\``, true);
+      }
     } else if (tag === "pre") {
-      rendered = `\n\`\`\`\n${content.trim()}\n\`\`\`\n\n`;
+      const body = concatSegments(frame.parts);
+      if (body.trim()) {
+        pushSegment(parent.parts, "\n", false);
+        pushSegment(parent.parts, `\`\`\`\n${body}\n\`\`\``, true);
+        pushSegment(parent.parts, "\n\n", false);
+      }
     } else if (tag === "bold" || tag === "strong") {
-      rendered = `**${content.trim()}**`;
+      if (concatSegments(frame.parts).trim()) {
+        pushSegment(parent.parts, "**", false);
+        appendSegments(parent.parts, trimProseEdges(frame.parts));
+        pushSegment(parent.parts, "**", false);
+      }
     } else if (tag === "italic" || tag === "em") {
-      rendered = `*${content.trim()}*`;
+      if (concatSegments(frame.parts).trim()) {
+        pushSegment(parent.parts, "*", false);
+        appendSegments(parent.parts, trimProseEdges(frame.parts));
+        pushSegment(parent.parts, "*", false);
+      }
     } else {
-      rendered = content;
-    }
-
-    if (parent.tag !== "list") {
-      parent.text += rendered;
+      appendSegments(parent.parts, frame.parts);
     }
   };
 
@@ -497,8 +602,10 @@ export function renderEdXmlToMarkdown(source: string, headingOffset = 0): string
           }
           if (tag === "pre") {
             inPre = true;
+          } else if (tag === "code") {
+            codeDepth += 1;
           }
-          stack.push({ attrs: scanned.attrs, tag, text: "" });
+          stack.push({ attrs: scanned.attrs, parts: [], tag });
           continue;
         }
       }
@@ -513,5 +620,18 @@ export function renderEdXmlToMarkdown(source: string, headingOffset = 0): string
     closeFrame(stack.pop()!);
   }
 
-  return stack[0]!.text.replace(/\n{3,}/g, "\n\n").trim();
+  const cleanedParts: TextSegment[] = [];
+  for (const seg of stack[0]!.parts) {
+    if (seg.code) {
+      cleanedParts.push(seg);
+    } else {
+      const cleaned = seg.text
+        .replace(/[ \t]+(?=\n)/g, "")
+        .replace(/\n{3,}/g, "\n\n");
+      if (cleaned) {
+        pushSegment(cleanedParts, cleaned, false);
+      }
+    }
+  }
+  return concatSegments(trimProseEdges(cleanedParts));
 }

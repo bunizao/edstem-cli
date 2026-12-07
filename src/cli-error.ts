@@ -118,7 +118,7 @@ export function reportJsonError(error: unknown): { exitCode: number; text: strin
     exit_code: exitCode,
   };
   return {
-    text: `${JSON.stringify(envelope, null, 2)}\n`,
+    text: `${process.stderr.isTTY ? JSON.stringify(envelope, null, 2) : JSON.stringify(envelope)}\n`,
     exitCode,
   };
 }

@@ -48,7 +48,7 @@ describe("performance optimizations and edge cases", () => {
 
     const md = renderEdText(xml);
     expect(md).toContain('# Title & "Quotes"');
-    expect(md).toContain("Bold **a**, italic *b*, code `x < y && 'z'`, [https://example.com/?a=1&b=2](https://example.com/?a=1&b=2).");
+    expect(md).toContain("Bold **a**, italic *b*, code `x < y && 'z'`, https://example.com/?a=1&b=2.");
     expect(md).toContain("1. One\n  two\n2. Three");
     expect(md).toContain("```\nif (a < b) {\n  return 0;\n}\n```");
     expect(md).toContain("File: [a & b.pdf](https://static.edusercontent.com/files/doc?x=1&y=2)");

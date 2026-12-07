@@ -11,6 +11,8 @@ import { EdInputError, resolveCourse, type CourseReference } from "../ed/operati
 const DAY_MS = 86_400_000;
 const EXCERPT_LENGTH = 180;
 const PAGE_SIZE = 100;
+const CATCHUP_TEXT_ANNOUNCEMENT_LIMIT = 20;
+const CATCHUP_TEXT_THREAD_LIMIT = 40;
 /** Hard cap on Ed requests for one widget (1000 threads). */
 const THREAD_PAGE_CAP = 10;
 /** Parallel batch size for speculative page fetching past page 1. */
@@ -88,14 +90,22 @@ export async function buildForumCatchup(
   }
 
   const label = courseLabel(course);
+  const shownAnnouncements = unreadAnnouncements.slice(0, CATCHUP_TEXT_ANNOUNCEMENT_LIMIT);
+  const shownFresh = fresh.slice(0, CATCHUP_TEXT_THREAD_LIMIT);
   const lines = [
     `${label}: ${fresh.length} of ${threads.length} threads from the last ${days} days are new or have new replies; ` +
       `${unreadAnnouncements.length} unread announcements.`,
-    ...unreadAnnouncements.map((item) => `- announcement #${item.number} ${item.title}`),
-    ...fresh.map((thread) =>
+    ...shownAnnouncements.map((item) => `- announcement #${item.number} ${item.title}`),
+    ...(unreadAnnouncements.length > shownAnnouncements.length
+      ? [`- ...and ${unreadAnnouncements.length - shownAnnouncements.length} more unread announcements.`]
+      : []),
+    ...shownFresh.map((thread) =>
       `- #${thread.number} ${thread.title} (${thread.seen ? `+${thread.newReplies} replies` : "new"}` +
       `${thread.type === "question" && !thread.answered ? ", unanswered" : ""})`
     ),
+    ...(fresh.length > shownFresh.length
+      ? [`- ...and ${fresh.length - shownFresh.length} more threads (use list_threads or search_threads to inspect).`]
+      : []),
   ];
   return {
     view: { announcements, course: label, courseId: course.id, days, kind: "forum_catchup", threads },

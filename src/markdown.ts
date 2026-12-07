@@ -1,7 +1,28 @@
 import type { Comment, Lesson, LessonSlide, Thread, User } from "./ed/models.js";
+import { EdInputError } from "./ed/operations.js";
 import { renderEdXmlToMarkdown } from "./ed/xml.js";
 
 const ED_XML_TAG = /<(?:document|paragraph|heading|list|list-item|link|file|break|code|pre)\b/i;
+const TIMESTAMP_FRACTION = /\.\d+(?=Z|[+-]\d{2}:\d{2}|$)/;
+
+export interface LessonMarkdownOptions {
+  fromSlide?: number;
+  outline?: boolean;
+  toSlide?: number;
+}
+
+export function validateSlideRange(options: Pick<LessonMarkdownOptions, "fromSlide" | "toSlide">): void {
+  const { fromSlide, toSlide } = options;
+  if (fromSlide !== undefined && (!Number.isInteger(fromSlide) || fromSlide < 1)) {
+    throw new EdInputError("fromSlide must be a positive integer.");
+  }
+  if (toSlide !== undefined && (!Number.isInteger(toSlide) || toSlide < 1)) {
+    throw new EdInputError("toSlide must be a positive integer.");
+  }
+  if (fromSlide !== undefined && toSlide !== undefined && fromSlide > toSlide) {
+    throw new EdInputError(`Invalid slide range: fromSlide (${fromSlide}) must be <= toSlide (${toSlide}).`);
+  }
+}
 
 export function threadToMarkdown(thread: Thread): string {
   const lines = [`# #${thread.number} ${thread.title}`, ""];
@@ -9,8 +30,8 @@ export function threadToMarkdown(thread: Thread): string {
   addMetadata(lines, "Course ID", thread.courseId);
   addMetadata(lines, "Author", authorName(thread.author, thread.isAnonymous));
   addMetadata(lines, "Category", [thread.category, thread.subcategory].filter(Boolean).join(" / "));
-  addMetadata(lines, "Created", thread.createdAt);
-  addMetadata(lines, "Updated", thread.updatedAt);
+  addMetadata(lines, "Created", formatTimestamp(thread.createdAt));
+  addMetadata(lines, "Updated", formatTimestamp(thread.updatedAt));
   addMetadata(lines, "Flags", threadFlags(thread).join(", "));
   lines.push("", "## Post", "", renderEdText(thread.document || thread.content), "");
   appendComments(lines, "Answers", thread.answers);
@@ -18,7 +39,8 @@ export function threadToMarkdown(thread: Thread): string {
   return `${lines.join("\n").trimEnd()}\n`;
 }
 
-export function lessonToMarkdown(lesson: Lesson): string {
+export function lessonToMarkdown(lesson: Lesson, options: LessonMarkdownOptions = {}): string {
+  validateSlideRange(options);
   const lines = [`# ${lesson.title}`, ""];
   addMetadata(lines, "Lesson ID", lesson.id);
   addMetadata(lines, "Course ID", lesson.courseId);
@@ -28,9 +50,57 @@ export function lessonToMarkdown(lesson: Lesson): string {
   if (lesson.outline) {
     lines.push("", "## Outline", "", renderEdText(lesson.outline, 2), "");
   }
+
+  const numberedSlides = lesson.slides.map((slide, idx) => ({
+    num: idx + 1,
+    slide,
+  }));
+  const totalSlides = numberedSlides.length;
+
+  const hasRange = options.fromSlide !== undefined || options.toSlide !== undefined;
+  if (hasRange) {
+    if (totalSlides === 0) {
+      throw new EdInputError("Cannot select a slide range because this lesson has no slides.");
+    }
+    if (options.fromSlide !== undefined && options.fromSlide > totalSlides) {
+      throw new EdInputError(
+        `fromSlide (${options.fromSlide}) exceeds the number of slides (${totalSlides}).`
+      );
+    }
+    if (options.toSlide !== undefined && options.toSlide > totalSlides) {
+      throw new EdInputError(
+        `toSlide (${options.toSlide}) exceeds the number of slides (${totalSlides}).`
+      );
+    }
+  }
+
+  const from = options.fromSlide ?? 1;
+  const to = options.toSlide ?? totalSlides;
+  const selectedSlides = hasRange ? numberedSlides.slice(from - 1, to) : numberedSlides;
+
+  if (options.outline) {
+    lines.push(
+      "",
+      hasRange ? `## Slides (${from}-${to} of ${totalSlides})` : `## Slides (${totalSlides})`,
+      ""
+    );
+    for (const { num, slide } of selectedSlides) {
+      const meta = [
+        `slide ${slide.id}`,
+        slide.type,
+        slide.status,
+      ].filter(Boolean).join(", ");
+      lines.push(`- ${num}. ${slideTitle(slide, num)} (${meta})`);
+    }
+    return `${lines.join("\n").trimEnd()}\n`;
+  }
+
   lines.push("", "## Slides", "");
-  for (const slide of lesson.slides) {
-    lines.push(`### ${slide.index || 1}. ${slideTitle(slide)}`, "");
+  if (hasRange) {
+    lines.push(`Showing slides ${from}-${to} of ${totalSlides}.`, "");
+  }
+  for (const { num, slide } of selectedSlides) {
+    lines.push(`### ${num}. ${slideTitle(slide, num)}`, "");
     addMetadata(lines, "Slide ID", slide.id);
     addMetadata(lines, "Type", slide.type);
     addMetadata(lines, "Status", slide.status);
@@ -90,15 +160,20 @@ function appendComment(lines: string[], comment: Comment, depth: number): void {
     comment.voteCount ? `${comment.voteCount > 0 ? "+" : ""}${comment.voteCount}` : "",
   ].filter(Boolean);
   const suffix = markers.length ? ` [${markers.join(", ")}]` : "";
-  const timestamp = comment.createdAt ? ` - ${comment.createdAt}` : "";
+  const ts = formatTimestamp(comment.createdAt);
+  const timestamp = ts ? ` - ${ts}` : "";
   lines.push(`${indent}- **${authorName(comment.author, comment.isAnonymous)}**${suffix}${timestamp}`);
   const body = renderEdText(comment.document || comment.content);
   if (body) {
     for (const line of body.split("\n")) {
-      lines.push(`${indent}  ${line}`);
+      lines.push(line ? `${indent}  ${line}` : "");
     }
   }
   comment.comments.forEach((child) => appendComment(lines, child, depth + 1));
+}
+
+function formatTimestamp(value: string): string {
+  return value ? value.replace(TIMESTAMP_FRACTION, "") : "";
 }
 
 function addMetadata(lines: string[], label: string, value: string | number): void {
@@ -107,8 +182,8 @@ function addMetadata(lines: string[], label: string, value: string | number): vo
   }
 }
 
-function slideTitle(slide: LessonSlide): string {
-  return slide.title || `Slide ${slide.index || 1}`;
+function slideTitle(slide: LessonSlide, displayIndex?: number): string {
+  return slide.title || `Slide ${displayIndex ?? (slide.index || 1)}`;
 }
 
 function authorName(user: User | null, anonymous: boolean): string {
