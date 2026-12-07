@@ -17,30 +17,53 @@ export interface ThreadFilterOptions {
   threadType?: string;
 }
 
-export function filterThreads(
-  threads: Thread[],
+export interface RawThreadFilter {
+  matchesRaw: (raw: Record<string, unknown>) => boolean;
+  sinceMs?: number;
+}
+
+/**
+ * Compile filter predicates once so multi-page scans avoid re-normalizing
+ * category/subcategory/type/query words and avoid title+document concatenation.
+ */
+export function compileThreadFilter(
   options: ThreadFilterOptions = {}
-): Thread[] {
+): (thread: Thread) => boolean {
   const answered = options.answered;
+  const unread = Boolean(options.unread);
   const category = normalizeFilter(options.category);
   const subcategory = normalizeFilter(options.subcategory);
   const threadType = normalizeFilter(options.threadType);
   const words = queryWords(options.query);
+  const wordCount = words.length;
   const since = options.since?.getTime();
-  return threads.filter((thread) => {
-    if (category && normalizeFilter(thread.category) !== category) {
-      return false;
-    }
-    if (subcategory && normalizeFilter(thread.subcategory) !== subcategory) {
-      return false;
-    }
-    if (threadType && normalizeFilter(thread.type) !== threadType) {
-      return false;
-    }
-    if (options.unread && thread.isSeen) {
+
+  if (
+    answered === undefined &&
+    !unread &&
+    category === undefined &&
+    subcategory === undefined &&
+    threadType === undefined &&
+    wordCount === 0 &&
+    since === undefined
+  ) {
+    return () => true;
+  }
+
+  return (thread: Thread): boolean => {
+    if (unread && thread.isSeen) {
       return false;
     }
     if (answered !== undefined && thread.isAnswered !== answered) {
+      return false;
+    }
+    if (category !== undefined && normalizeFilter(thread.category) !== category) {
+      return false;
+    }
+    if (subcategory !== undefined && normalizeFilter(thread.subcategory) !== subcategory) {
+      return false;
+    }
+    if (threadType !== undefined && normalizeFilter(thread.type) !== threadType) {
       return false;
     }
     if (since !== undefined) {
@@ -49,11 +72,85 @@ export function filterThreads(
         return false;
       }
     }
-    if (words.length > 0 && !matchesQuery(thread, words)) {
+    if (wordCount > 0 && !matchesQueryStrings(thread.title, thread.document, words)) {
       return false;
     }
     return true;
-  });
+  };
+}
+
+/**
+ * Compile a filter that runs directly on raw Ed API snake_case JSON records BEFORE
+ * constructing full Thread objects, avoiding 95-99% of object allocations on sparse searches.
+ */
+export function compileRawThreadFilter(options: ThreadFilterOptions = {}): RawThreadFilter {
+  const answered = options.answered;
+  const unread = Boolean(options.unread);
+  const category = normalizeFilter(options.category);
+  const subcategory = normalizeFilter(options.subcategory);
+  const threadType = normalizeFilter(options.threadType);
+  const words = queryWords(options.query);
+  const wordCount = words.length;
+  const sinceMs = options.since?.getTime();
+
+  if (
+    answered === undefined &&
+    !unread &&
+    category === undefined &&
+    subcategory === undefined &&
+    threadType === undefined &&
+    wordCount === 0 &&
+    sinceMs === undefined
+  ) {
+    return { matchesRaw: () => true, sinceMs };
+  }
+
+  return {
+    sinceMs,
+    matchesRaw: (raw: Record<string, unknown>): boolean => {
+      // Ed omits read state on some payloads; only an explicit false means unseen.
+      if (unread && raw.is_seen !== false) {
+        return false;
+      }
+      if (answered !== undefined && Boolean(raw.is_answered) !== answered) {
+        return false;
+      }
+      if (category !== undefined && normalizeFilter(typeof raw.category === "string" ? raw.category : undefined) !== category) {
+        return false;
+      }
+      if (subcategory !== undefined && normalizeFilter(typeof raw.subcategory === "string" ? raw.subcategory : undefined) !== subcategory) {
+        return false;
+      }
+      if (threadType !== undefined && normalizeFilter(typeof raw.type === "string" ? raw.type : undefined) !== threadType) {
+        return false;
+      }
+      if (sinceMs !== undefined) {
+        const createdRaw = typeof raw.created_at === "string" ? raw.created_at : "";
+        if (!createdRaw) return false;
+        const created = Date.parse(createdRaw);
+        if (Number.isNaN(created) || created < sinceMs) {
+          return false;
+        }
+      }
+      if (wordCount > 0) {
+        const title = typeof raw.title === "string" ? raw.title : "";
+        const doc = typeof raw.document === "string" ? raw.document : "";
+        if (!matchesQueryStrings(title, doc, words)) {
+          return false;
+        }
+      }
+      return true;
+    },
+  };
+}
+
+export function filterThreads(
+  threads: Thread[],
+  options: ThreadFilterOptions = {}
+): Thread[] {
+  if (threads.length === 0) return [];
+  const predicate = compileThreadFilter(options);
+  return threads.filter(predicate);
 }
 
 /** True when the options narrow the list, so one Ed page may not hold enough matches. */
@@ -91,21 +188,45 @@ export function isThreadOlderThan(thread: Thread, since: Date): boolean {
   return created !== undefined && created < since.getTime();
 }
 
-function matchesQuery(thread: Thread, words: string[]): boolean {
-  const haystack = `${thread.title}\n${thread.document}`.toLowerCase();
-  return words.every((word) => haystack.includes(word));
+/**
+ * Since query words contain no whitespace, a word matches `${title}\n${document}`
+ * iff it matches `title` or `document`. Uses `.toLowerCase()` substring matching so
+ * Unicode case folding (e.g. `STRAẞE` <-> `straße`) matches base JS semantics,
+ * lazily lowering `document` only when a query word is absent from `title`.
+ */
+function matchesQueryStrings(title: string, doc: string, words: string[]): boolean {
+  const titleLower = title ? title.toLowerCase() : "";
+  let docLower: string | undefined;
+  for (let i = 0; i < words.length; i += 1) {
+    const word = words[i]!;
+    if (titleLower && titleLower.includes(word)) {
+      continue;
+    }
+    if (docLower === undefined) {
+      docLower = doc ? doc.toLowerCase() : "";
+    }
+    if (!docLower || !docLower.includes(word)) {
+      return false;
+    }
+  }
+  return true;
 }
 
 function queryWords(query: string | undefined): string[] {
-  return (query ?? "").toLowerCase().split(/\s+/).filter(Boolean);
+  if (!query) return [];
+  const trimmed = query.trim();
+  if (!trimmed) return [];
+  return trimmed.toLowerCase().split(/\s+/);
 }
 
 function createdAt(thread: Thread): number | undefined {
+  if (!thread.createdAt) return undefined;
   const created = Date.parse(thread.createdAt);
   return Number.isNaN(created) ? undefined : created;
 }
 
 function normalizeFilter(value: string | undefined): string | undefined {
-  const normalized = value?.trim().toLowerCase();
+  if (!value) return undefined;
+  const normalized = value.trim().toLowerCase();
   return normalized || undefined;
 }

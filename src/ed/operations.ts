@@ -1,15 +1,21 @@
 import { EdApiError, EdAuthExpiredError, type EdClient } from "./client.js";
 import {
-  filterThreads,
+  compileRawThreadFilter,
+  compileThreadFilter,
   hasThreadFilters,
   isThreadOlderThan,
   parseSince,
   type ThreadFilterOptions,
 } from "./filter.js";
-import type { Comment, Course, Grade, Lesson, Thread } from "./models.js";
+import type { Comment, Course, Grade, Lesson, Thread, UserWithCourses } from "./models.js";
 
 /** Hard cap on Ed requests per filtered thread listing. */
 const THREAD_PAGE_CAP = 10;
+/** Number of speculative parallel pages fetched per batch when scanning large forums. */
+const THREAD_SPECULATIVE_BATCH = 3;
+/** Concurrency for marking lessons and slides as read when --delay is 0. */
+const LESSON_READ_CONCURRENCY = 4;
+const SLIDE_READ_CONCURRENCY = 6;
 
 export type CourseReference = number | string;
 
@@ -48,20 +54,263 @@ export async function listThreads(client: EdClient, options: ThreadListOptions):
     });
   }
 
-  // Ed applies none of these filters, so page until enough threads match.
-  const pageSize = Math.min(100, Math.max(options.limit, 30));
-  const matches: Thread[] = [];
-  for (let page = 0; page < THREAD_PAGE_CAP; page += 1) {
-    const threads = await client.fetchThreads(courseId, {
-      limit: pageSize,
-      offset: offset + page * pageSize,
-      sort: options.sort,
-    });
-    matches.push(...filterThreads(threads, options));
-    if (matches.length >= options.limit || threads.length < pageSize) {
+  const requestSize = 100;
+  const minFullPage = Math.min(100, Math.max(options.limit, 30));
+
+  // Prefer raw-JSON pre-filtering directly on EdClient to avoid parsing non-matching rows.
+  if (typeof client.fetchFilteredThreadsPage === "function") {
+    const rawFilter = compileRawThreadFilter(options);
+    const first = await client.fetchFilteredThreadsPage(
+      courseId,
+      { limit: requestSize, offset, sort: options.sort },
+      rawFilter
+    );
+    const seenIds = new Set<number>();
+    const matches: Thread[] = [];
+    const appendUnique = (items: Thread[]): void => {
+      for (const thread of items) {
+        if (!seenIds.has(thread.id)) {
+          seenIds.add(thread.id);
+          matches.push(thread);
+        }
+      }
+    };
+    const pageSlices: Array<{ fromCache: boolean; limit: number; matches: Thread[]; offset: number }> = [
+      { fromCache: first.fromCache, limit: requestSize, matches: first.matches, offset },
+    ];
+    // Once ANY page hits live Ed, all earlier cached pages are refreshed live and every
+    // remaining page uses `fresh: true` so stale cached offsets never mix with live pages.
+    let forceFresh = !first.fromCache;
+    let cachedRefreshed = false;
+    const ensureConsistentPages = async (laterFromCache: boolean): Promise<boolean> => {
+      if (laterFromCache) return false;
+      forceFresh = true;
+      if (cachedRefreshed) return false;
+      const cachedIndices: number[] = [];
+      for (let i = 0; i < pageSlices.length; i += 1) {
+        if (pageSlices[i]!.fromCache) cachedIndices.push(i);
+      }
+      if (cachedIndices.length === 0) return false;
+      cachedRefreshed = true;
+
+      const refreshed = await Promise.all(
+        cachedIndices.map((idx) => {
+          const slice = pageSlices[idx]!;
+          return client.fetchFilteredThreadsPage(
+            courseId,
+            { fresh: true, limit: slice.limit, offset: slice.offset, sort: options.sort },
+            rawFilter
+          );
+        })
+      );
+
+      let reachedEndOnCached = false;
+      for (let i = 0; i < cachedIndices.length; i += 1) {
+        const idx = cachedIndices[i]!;
+        const fresh = refreshed[i]!;
+        const slice = pageSlices[idx]!;
+        pageSlices[idx] = {
+          fromCache: false,
+          limit: slice.limit,
+          matches: fresh.matches,
+          offset: slice.offset,
+        };
+        if (
+          fresh.rawCount < (idx === 0 ? minFullPage : slice.limit) ||
+          (options.sort === "new" && fresh.passedSinceCutoff)
+        ) {
+          reachedEndOnCached = true;
+        }
+      }
+
+      seenIds.clear();
+      matches.length = 0;
+      for (const slice of pageSlices) {
+        appendUnique(slice.matches);
+      }
+      return reachedEndOnCached || matches.length >= options.limit;
+    };
+
+    appendUnique(first.matches);
+    if (
+      matches.length >= options.limit ||
+      first.rawCount < minFullPage ||
+      (options.sort === "new" && first.passedSinceCutoff)
+    ) {
       return matches.slice(0, options.limit);
     }
-    if (options.sort === "new" && passedSince(threads, options.since)) {
+
+    if (first.rawCount === requestSize) {
+      for (let page = 1; page < THREAD_PAGE_CAP; page += THREAD_SPECULATIVE_BATCH) {
+        const batchSize = Math.min(THREAD_SPECULATIVE_BATCH, THREAD_PAGE_CAP - page);
+        const batch = await Promise.allSettled(
+          Array.from({ length: batchSize }, (_, idx) =>
+            client.fetchFilteredThreadsPage(
+              courseId,
+              {
+                ...(forceFresh ? { fresh: true } : {}),
+                limit: requestSize,
+                offset: offset + (page + idx) * requestSize,
+                sort: options.sort,
+              },
+              rawFilter
+            )
+          )
+        );
+        // Check if ANY page in this batch hit live Ed BEFORE looping and early-returning on
+        // a cached page's limit/cutoff, so cached pages never end pagination with stale data.
+        const batchHasLive = batch.some(
+          (outcome) => outcome.status === "fulfilled" && !outcome.value.fromCache
+        );
+        if (batchHasLive) {
+          if (await ensureConsistentPages(false)) {
+            return matches.slice(0, options.limit);
+          }
+        }
+        for (let idx = 0; idx < batch.length; idx += 1) {
+          const outcome = batch[idx]!;
+          if (outcome.status === "rejected") {
+            throw outcome.reason;
+          }
+          const pageOffset = offset + (page + idx) * requestSize;
+          let result = outcome.value;
+          // If an earlier page in this batch triggered live mode, re-fetch any sibling
+          // page in the same batch that had returned from cache.
+          if (forceFresh && result.fromCache) {
+            result = await client.fetchFilteredThreadsPage(
+              courseId,
+              { fresh: true, limit: requestSize, offset: pageOffset, sort: options.sort },
+              rawFilter
+            );
+          }
+          if (await ensureConsistentPages(result.fromCache)) {
+            return matches.slice(0, options.limit);
+          }
+          pageSlices.push({
+            fromCache: result.fromCache,
+            limit: requestSize,
+            matches: result.matches,
+            offset: pageOffset,
+          });
+          appendUnique(result.matches);
+          if (
+            matches.length >= options.limit ||
+            result.rawCount < requestSize ||
+            (options.sort === "new" && result.passedSinceCutoff)
+          ) {
+            return matches.slice(0, options.limit);
+          }
+        }
+      }
+      options.onIncomplete?.();
+      return matches.slice(0, options.limit);
+    }
+
+    const stride = first.rawCount;
+    for (let page = 1; page < THREAD_PAGE_CAP; page += 1) {
+      const pageOffset = offset + page * stride;
+      const result = await client.fetchFilteredThreadsPage(
+        courseId,
+        {
+          ...(forceFresh ? { fresh: true } : {}),
+          limit: requestSize,
+          offset: pageOffset,
+          sort: options.sort,
+        },
+        rawFilter
+      );
+      if (await ensureConsistentPages(result.fromCache)) {
+        return matches.slice(0, options.limit);
+      }
+      pageSlices.push({
+        fromCache: result.fromCache,
+        limit: requestSize,
+        matches: result.matches,
+        offset: pageOffset,
+      });
+      appendUnique(result.matches);
+      if (
+        matches.length >= options.limit ||
+        result.rawCount < stride ||
+        (options.sort === "new" && result.passedSinceCutoff)
+      ) {
+        return matches.slice(0, options.limit);
+      }
+    }
+    options.onIncomplete?.();
+    return matches.slice(0, options.limit);
+  }
+
+  // Fallback for mocked EdClients that only implement fetchThreads().
+  const matchesFilter = compileThreadFilter(options);
+  const matches: Thread[] = [];
+  const collect = (page: Thread[]): void => {
+    for (let i = 0; i < page.length; i += 1) {
+      const thread = page[i]!;
+      if (matchesFilter(thread)) matches.push(thread);
+    }
+  };
+
+  const firstPage = await client.fetchThreads(courseId, {
+    limit: requestSize,
+    offset,
+    sort: options.sort,
+  });
+  collect(firstPage);
+  if (
+    matches.length >= options.limit ||
+    firstPage.length < minFullPage ||
+    (options.sort === "new" && passedSince(firstPage, options.since))
+  ) {
+    return matches.slice(0, options.limit);
+  }
+
+  // Full 100-item page from Ed: speculatively fetch batches of 3 pages in parallel.
+  if (firstPage.length === requestSize) {
+    for (let page = 1; page < THREAD_PAGE_CAP; page += THREAD_SPECULATIVE_BATCH) {
+      const batchSize = Math.min(THREAD_SPECULATIVE_BATCH, THREAD_PAGE_CAP - page);
+      const batch = await Promise.allSettled(
+        Array.from({ length: batchSize }, (_, idx) =>
+          client.fetchThreads(courseId, {
+            limit: requestSize,
+            offset: offset + (page + idx) * requestSize,
+            sort: options.sort,
+          })
+        )
+      );
+      for (const outcome of batch) {
+        if (outcome.status === "rejected") {
+          throw outcome.reason;
+        }
+        const threads = outcome.value;
+        collect(threads);
+        if (
+          matches.length >= options.limit ||
+          threads.length < requestSize ||
+          (options.sort === "new" && passedSince(threads, options.since))
+        ) {
+          return matches.slice(0, options.limit);
+        }
+      }
+    }
+    options.onIncomplete?.();
+    return matches.slice(0, options.limit);
+  }
+
+  // Upstream returned a smaller fixed page size (e.g. 30): preserve exact stride sequentially.
+  const stride = firstPage.length;
+  for (let page = 1; page < THREAD_PAGE_CAP; page += 1) {
+    const threads = await client.fetchThreads(courseId, {
+      limit: requestSize,
+      offset: offset + page * stride,
+      sort: options.sort,
+    });
+    collect(threads);
+    if (
+      matches.length >= options.limit ||
+      threads.length < stride ||
+      (options.sort === "new" && passedSince(threads, options.since))
+    ) {
       return matches.slice(0, options.limit);
     }
   }
@@ -83,25 +332,47 @@ export function parseSinceValue(value: string): Date {
  * Ed keeps pinned threads first whatever their date, so they never end the walk.
  */
 export function passedSince(threads: Thread[], since: Date | undefined): boolean {
-  const oldest = threads.filter((thread) => !thread.isPinned).at(-1);
-  return Boolean(since && oldest && isThreadOlderThan(oldest, since));
+  if (!since) return false;
+  for (let i = threads.length - 1; i >= 0; i -= 1) {
+    const thread = threads[i]!;
+    if (!thread.isPinned) {
+      return isThreadOlderThan(thread, since);
+    }
+  }
+  return false;
 }
 
-export async function resolveThread(client: EdClient, reference: string): Promise<Thread> {
+export function parseThreadReference(
+  reference: string
+): { kind: "id"; threadId: number } | { kind: "course"; courseRef: string; number: number } {
   const normalized = reference.trim();
   if (/^\d+$/.test(normalized)) {
-    return client.fetchThread(Number(normalized));
+    return { kind: "id", threadId: Number(normalized) };
   }
 
   const match = /^(.+)#(\d+)$/.exec(normalized);
   if (match) {
-    const courseId = await resolveCourseId(client, match[1] ?? "");
-    return client.fetchCourseThread(courseId, Number(match[2]));
+    return { kind: "course", courseRef: match[1] ?? "", number: Number(match[2]) };
   }
 
   throw new EdInputError(
     "Thread reference must be a thread ID or course ID/code followed by #number"
   );
+}
+
+export async function resolveThread(
+  client: EdClient,
+  reference: string,
+  options?: { fresh?: boolean }
+): Promise<Thread> {
+  const parsed = parseThreadReference(reference);
+  if (parsed.kind === "id") {
+    return options?.fresh ? client.fetchThread(parsed.threadId, options) : client.fetchThread(parsed.threadId);
+  }
+  const courseId = await resolveCourseId(client, parsed.courseRef, options);
+  return options?.fresh
+    ? client.fetchCourseThread(courseId, parsed.number, options)
+    : client.fetchCourseThread(courseId, parsed.number);
 }
 
 /** Ed replies to a question thread default to an answer; other threads take comments. */
@@ -114,7 +385,7 @@ export function defaultReplyType(threadType: string): "answer" | "comment" {
  * thread while we report the requested one.
  */
 export function assertCommentInThread(thread: Thread, commentId: number): Comment {
-  const comment = findComment([...thread.answers, ...thread.comments], commentId);
+  const comment = findComment(thread.answers, commentId) ?? findComment(thread.comments, commentId);
   if (!comment) {
     throw new EdInputError(`Comment ${commentId} does not belong to thread ${thread.id}.`);
   }
@@ -131,6 +402,7 @@ function findComment(comments: Comment[], commentId: number): Comment | undefine
 }
 
 export interface LessonListOptions {
+  fresh?: boolean;
   lessonType?: string;
   module?: string;
   state?: string;
@@ -142,8 +414,10 @@ export async function listLessons(
   courseReference: CourseReference,
   options: LessonListOptions = {}
 ): Promise<Lesson[]> {
-  const courseId = await resolveCourseId(client, courseReference);
-  const { lessons } = await client.fetchLessons(courseId);
+  const courseId = await resolveCourseId(client, courseReference, options.fresh ? { fresh: true } : undefined);
+  const { lessons } = options.fresh
+    ? await client.fetchLessons(courseId, { fresh: true })
+    : await client.fetchLessons(courseId);
   if (lessons.length === 0) {
     return [];
   }
@@ -157,6 +431,10 @@ export async function listLessons(
   assertKnownLessonValue(lessons, "type", lessonTypeQuery, options.lessonType);
   assertKnownLessonValue(lessons, "state", stateQuery, options.state);
   assertKnownLessonValue(lessons, "status", statusQuery, options.status);
+
+  if (!moduleQuery && !lessonTypeQuery && !stateQuery && !statusQuery) {
+    return lessons;
+  }
 
   return lessons.filter((lesson) =>
     matchesModule(lesson, moduleQuery) &&
@@ -244,13 +522,14 @@ export async function listCurrentActivity(
 
 export async function resolveCourseId(
   client: EdClient,
-  reference: CourseReference
+  reference: CourseReference,
+  options?: { fresh?: boolean }
 ): Promise<number> {
   const id = directCourseId(reference);
   if (id !== undefined) {
     return id;
   }
-  const { courses } = await client.fetchUser();
+  const { courses } = options?.fresh ? await client.fetchUser({ fresh: true }) : await client.fetchUser();
   return resolveCourseIdFromCourses(reference, courses);
 }
 
@@ -293,10 +572,12 @@ function resolveCourseCode(reference: CourseReference, courses: Course[]): Cours
     (course) => lower(course.code).includes(query) || lower(course.name).includes(query),
   ];
 
-  for (const matches of tiers.map((tier) => courses.filter(tier))) {
+  // Short-circuit on the first matching tier instead of eagerly evaluating all 4 tiers.
+  for (const tier of tiers) {
+    const matches = courses.filter(tier);
     if (matches.length === 0) continue;
+    if (matches.length === 1 && matches[0]) return matches[0];
     const sorted = [...matches].sort((left, right) => left.id - right.id);
-    if (sorted.length === 1 && sorted[0]) return sorted[0];
     throw new EdInputError(
       `Unit ${JSON.stringify(String(reference).trim())} is ambiguous. Matching units: ` +
       `${sorted.map(formatCourseChoice).join(", ")}. Use a unit ID.`
@@ -373,14 +654,20 @@ export async function readLessons(
       "Give at least one query, or ask for all lessons, to mark lessons as read."
     );
   }
-  const lessons = (await listLessons(client, courseId))
+  // Always resolve course and fetch the lesson list live before selecting write targets.
+  const resolvedCourseId = await resolveCourseId(client, courseId, { fresh: true });
+  const lessons = (await listLessons(client, resolvedCourseId, { fresh: true }))
     .filter((lesson) => matchesLessonQueries(lesson, normalizedQueries));
 
-  const results: LessonReadResult[] = [];
-  for (const lesson of lessons) {
-    results.push(await readLesson(client, lesson, delaySeconds));
+  if (delaySeconds > 0 || lessons.length <= 1) {
+    const results: LessonReadResult[] = [];
+    for (const lesson of lessons) {
+      results.push(await readLesson(client, lesson, delaySeconds));
+    }
+    return results;
   }
-  return results;
+
+  return mapInOrder(lessons, LESSON_READ_CONCURRENCY, (lesson) => readLesson(client, lesson, 0));
 }
 
 async function readLesson(client: EdClient, lesson: Lesson, delaySeconds: number): Promise<LessonReadResult> {
@@ -389,17 +676,29 @@ async function readLesson(client: EdClient, lesson: Lesson, delaySeconds: number
   let viewedSlides = 0;
   try {
     current = await client.fetchLesson(lesson.id, { view: true });
-    for (const slide of current.slides) {
-      if (slide.type.toLowerCase() === "quiz") {
-        await client.fetchSlide(slide.id, { view: true });
-        viewedSlides += 1;
-      } else {
-        await client.completeSlide(slide.id);
-        completedSlides += 1;
+    if (delaySeconds > 0 || current.slides.length <= 1) {
+      for (const slide of current.slides) {
+        if (slide.type.toLowerCase() === "quiz") {
+          await client.fetchSlide(slide.id, { view: true });
+          viewedSlides += 1;
+        } else {
+          await client.completeSlide(slide.id);
+          completedSlides += 1;
+        }
+        if (delaySeconds > 0) {
+          await delay(delaySeconds * 1000);
+        }
       }
-      if (delaySeconds > 0) {
-        await delay(delaySeconds * 1000);
-      }
+    } else {
+      await mapInOrder(current.slides, SLIDE_READ_CONCURRENCY, async (slide) => {
+        if (slide.type.toLowerCase() === "quiz") {
+          await client.fetchSlide(slide.id, { view: true });
+          viewedSlides += 1;
+        } else {
+          await client.completeSlide(slide.id);
+          completedSlides += 1;
+        }
+      });
     }
     current = await client.fetchLesson(lesson.id);
     return lessonReadResult(current, completedSlides, viewedSlides, true);
@@ -447,6 +746,7 @@ function delay(milliseconds: number): Promise<void> {
 }
 
 function matchesLessonQueries(lesson: Lesson, normalizedQueries: string[]): boolean {
+  if (normalizedQueries.length === 0) return true;
   const haystack = `${lesson.title} ${lesson.moduleName}`.toLowerCase();
   return normalizedQueries.every((query) => haystack.includes(query));
 }
@@ -461,12 +761,40 @@ export async function listGrades(
   queries: string[]
 ): Promise<Grade[]> {
   const normalizedQueries = queries.map((query) => query.trim().toLowerCase()).filter(Boolean);
+  const numericId = directCourseId(courseId);
+
+  let allLessons: Lesson[];
+  let userOutcome: PromiseSettledResult<UserWithCourses> | undefined;
+  if (numericId !== undefined) {
+    // Overlap fetchLessons and fetchUser into a single RTT when courseId is numeric,
+    // deferring any fetchUser rejection until we confirm at least one attempt lesson matches.
+    const [lessonsResult, settledUser] = await Promise.all([
+      client.fetchLessons(numericId),
+      client.fetchUser().then(
+        (value): PromiseSettledResult<UserWithCourses> => ({ status: "fulfilled", value }),
+        (reason): PromiseSettledResult<UserWithCourses> => ({ reason, status: "rejected" })
+      ),
+    ]);
+    allLessons = lessonsResult.lessons;
+    userOutcome = settledUser;
+  } else {
+    allLessons = await listLessons(client, courseId);
+  }
+
   // Only "attempt" lessons take submissions; content lessons would cost two empty requests each.
-  const lessons = (await listLessons(client, courseId))
+  const lessons = allLessons
     .filter((lesson) => lesson.kind === "attempt" && matchesLessonQueries(lesson, normalizedQueries));
   if (lessons.length === 0) return [];
 
-  const { user } = await client.fetchUser();
+  let userId: number;
+  if (userOutcome) {
+    if (userOutcome.status === "rejected") {
+      throw userOutcome.reason;
+    }
+    userId = userOutcome.value.user.id;
+  } else {
+    userId = (await client.fetchUser()).user.id;
+  }
   return mapInOrder(lessons, GRADE_CONCURRENCY, async (lesson): Promise<Grade> => {
     const empty = { grade: null, lessonId: lesson.id, max: null, submittedAt: "", title: lesson.title };
     // The lesson list already carries the user's own submission time, so a lesson they never
@@ -474,7 +802,7 @@ export async function listGrades(
     // and the list's latest attempt may not be the final submission after a lesson is reopened.
     if (!lesson.submittedAt) return { ...empty, status: "not_submitted" };
     try {
-      return { ...empty, ...await getGrade(client, lesson.id, user.id) };
+      return { ...empty, ...await getGrade(client, lesson.id, userId) };
     } catch (error) {
       // A rejected token or a lost connection fails every lesson, so stop instead.
       if (error instanceof EdAuthExpiredError || (error instanceof EdApiError && error.kind === "network")) {
@@ -486,28 +814,32 @@ export async function listGrades(
 }
 
 /** How many lessons `listGrades` asks Ed about at once. */
-export const GRADE_CONCURRENCY = 3;
+export const GRADE_CONCURRENCY = 6;
 
 /**
- * Map `items` with at most `limit` calls in flight, keeping the input order. The first rejection
- * rejects the whole map and no further items are started.
+ * Map `items` with at most `limit` calls in flight, keeping the input order. On the first
+ * rejection, stop scheduling further items and wait for all already-started workers to settle
+ * before rethrowing, so partial side-effect counts are accurate and no orphan writes remain.
  */
 async function mapInOrder<T, R>(items: T[], limit: number, map: (item: T) => Promise<R>): Promise<R[]> {
   const results: R[] = new Array(items.length);
   let next = 0;
-  let failed = false;
+  let firstError: { reason: unknown } | undefined;
   const worker = async (): Promise<void> => {
-    while (!failed && next < items.length) {
+    while (!firstError && next < items.length) {
       const index = next++;
       try {
         results[index] = await map(items[index] as T);
       } catch (error) {
-        failed = true;
-        throw error;
+        firstError ??= { reason: error };
+        return;
       }
     }
   };
-  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
+  await Promise.allSettled(Array.from({ length: Math.min(limit, items.length) }, worker));
+  if (firstError) {
+    throw firstError.reason;
+  }
   return results;
 }
 
