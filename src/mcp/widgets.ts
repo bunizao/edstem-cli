@@ -13,6 +13,8 @@ const EXCERPT_LENGTH = 180;
 const PAGE_SIZE = 100;
 /** Hard cap on Ed requests for one widget (1000 threads). */
 const THREAD_PAGE_CAP = 10;
+/** Parallel batch size for speculative page fetching past page 1. */
+const THREAD_SPECULATIVE_BATCH = 3;
 
 export interface WidgetResult {
   view: Record<string, unknown>;
@@ -26,38 +28,66 @@ export async function buildForumCatchup(
 ): Promise<WidgetResult> {
   const course = await resolveCourse(client, courseReference);
   const since = Date.now() - days * DAY_MS;
-  const inWindow = (await fetchThreadsSince(client, course.id, since))
-    .filter((thread) => Date.parse(thread.createdAt) >= since);
+  const fetched = await fetchThreadsSince(client, course.id, since);
 
-  const announcements = inWindow
-    .filter(isAnnouncement)
-    .map((thread) => ({
-      createdAt: thread.createdAt,
-      id: thread.id,
-      number: thread.number,
-      seen: thread.isSeen,
-      title: thread.title,
-    }));
-  const threads = inWindow
-    .filter((thread) => !isAnnouncement(thread))
-    .map((thread) => ({
-      answered: thread.isAnswered,
-      category: thread.category,
-      createdAt: thread.createdAt,
-      excerpt: excerpt(thread.document),
-      id: thread.id,
-      newReplies: thread.metrics.newReplyCount,
-      number: thread.number,
-      replies: thread.metrics.replyCount,
-      seen: thread.isSeen,
-      sub: thread.subcategory,
-      title: thread.title,
-      type: thread.type,
-    }));
+  const announcements: Array<{
+    createdAt: string;
+    id: number;
+    number: number;
+    seen: boolean;
+    title: string;
+  }> = [];
+  const threads: Array<{
+    answered: boolean;
+    category: string;
+    createdAt: string;
+    excerpt: string;
+    id: number;
+    newReplies: number;
+    number: number;
+    replies: number;
+    seen: boolean;
+    sub: string;
+    title: string;
+    type: string;
+  }> = [];
+  const unreadAnnouncements: typeof announcements = [];
+  const fresh: typeof threads = [];
+
+  for (let i = 0; i < fetched.length; i += 1) {
+    const thread = fetched[i]!;
+    if (!(Date.parse(thread.createdAt) >= since)) continue;
+    if (isAnnouncement(thread)) {
+      const entry = {
+        createdAt: thread.createdAt,
+        id: thread.id,
+        number: thread.number,
+        seen: thread.isSeen,
+        title: thread.title,
+      };
+      announcements.push(entry);
+      if (!entry.seen) unreadAnnouncements.push(entry);
+    } else {
+      const entry = {
+        answered: thread.isAnswered,
+        category: thread.category,
+        createdAt: thread.createdAt,
+        excerpt: excerpt(thread.document),
+        id: thread.id,
+        newReplies: thread.metrics.newReplyCount,
+        number: thread.number,
+        replies: thread.metrics.replyCount,
+        seen: thread.isSeen,
+        sub: thread.subcategory,
+        title: thread.title,
+        type: thread.type,
+      };
+      threads.push(entry);
+      if (!entry.seen || entry.newReplies > 0) fresh.push(entry);
+    }
+  }
 
   const label = courseLabel(course);
-  const unreadAnnouncements = announcements.filter((item) => !item.seen);
-  const fresh = threads.filter((thread) => !thread.seen || thread.newReplies > 0);
   const lines = [
     `${label}: ${fresh.length} of ${threads.length} threads from the last ${days} days are new or have new replies; ` +
       `${unreadAnnouncements.length} unread announcements.`,
@@ -80,27 +110,44 @@ export async function buildThreadActivity(
 ): Promise<WidgetResult> {
   const course = await resolveCourse(client, courseReference);
   const since = Date.now() - weeks * 7 * DAY_MS;
+  const fetched = await fetchThreadsSince(client, course.id, since);
+
   // Announcements and pinned threads are staff broadcasts, not what students ask about.
-  const rows = (await fetchThreadsSince(client, course.id, since))
-    .filter((thread) => Date.parse(thread.createdAt) >= since && !isAnnouncement(thread) && !thread.isPinned)
-    .map((thread) => ({
+  const rows: Array<{
+    category: string;
+    createdAt: string;
+    number: number;
+    replies: number;
+    sub: string;
+    title: string;
+  }> = [];
+  const byWeek = new Map<string, Map<string, number>>();
+
+  for (let i = 0; i < fetched.length; i += 1) {
+    const thread = fetched[i]!;
+    if (thread.isPinned || isAnnouncement(thread) || !(Date.parse(thread.createdAt) >= since)) {
+      continue;
+    }
+    const row = {
       category: thread.category,
       createdAt: thread.createdAt,
       number: thread.number,
       replies: thread.metrics.replyCount,
       sub: thread.subcategory,
       title: thread.title,
-    }));
+    };
+    rows.push(row);
+    // The widget buckets by the viewer's own week; the model gets UTC weeks, which is close enough to talk about.
+    const week = utcMonday(row.createdAt);
+    let counts = byWeek.get(week);
+    if (!counts) {
+      counts = new Map<string, number>();
+      byWeek.set(week, counts);
+    }
+    counts.set(row.category, (counts.get(row.category) ?? 0) + 1);
+  }
 
   const label = courseLabel(course);
-  // The widget buckets by the viewer's own week; the model gets UTC weeks, which is close enough to talk about.
-  const byWeek = new Map<string, Map<string, number>>();
-  for (const row of rows) {
-    const week = utcMonday(row.createdAt);
-    const counts = byWeek.get(week) ?? new Map<string, number>();
-    counts.set(row.category, (counts.get(row.category) ?? 0) + 1);
-    byWeek.set(week, counts);
-  }
   const lines = [
     `${label}: ${rows.length} threads in the last ${weeks} weeks, announcements and pinned threads excluded.`,
     ...[...byWeek.entries()]
@@ -124,25 +171,67 @@ export async function buildLessonProgress(
   const { lessons, modules } = await client.fetchLessons(course.id);
   const now = Date.now();
 
-  const rows = modules
-    .map((module) => {
-      const inModule = lessons.filter((lesson) => lesson.moduleId === module.id && !lesson.isHidden);
-      return {
-        completed: inModule.filter(isCompleted).length,
-        name: module.name,
-        // Ed lessons have no due dates; a module counts as released once its first lesson opens.
-        openedAt: earliestOpening(inModule, now),
-        total: inModule.length,
-        unfinished: inModule
-          .filter((lesson) => !isCompleted(lesson))
-          .map((lesson) => ({ id: lesson.id, status: lesson.status, title: lesson.title })),
-      };
-    })
-    .filter((row) => row.total > 0);
-  const released = rows
-    .filter((row) => row.openedAt)
-    .sort((left, right) => String(left.openedAt).localeCompare(String(right.openedAt)));
-  const ordered = [...released, ...rows.filter((row) => !row.openedAt)];
+  // Group visible lessons by module in O(L) instead of O(M * L).
+  const lessonsByModule = new Map<number, Lesson[]>();
+  for (let i = 0; i < lessons.length; i += 1) {
+    const lesson = lessons[i]!;
+    if (lesson.isHidden) continue;
+    let bucket = lessonsByModule.get(lesson.moduleId);
+    if (!bucket) {
+      bucket = [];
+      lessonsByModule.set(lesson.moduleId, bucket);
+    }
+    bucket.push(lesson);
+  }
+
+  const released: Array<{
+    completed: number;
+    name: string;
+    openedAt: string | null;
+    total: number;
+    unfinished: Array<{ id: number; status: string; title: string }>;
+  }> = [];
+  const unreleased: typeof released = [];
+
+  for (let i = 0; i < modules.length; i += 1) {
+    const mod = modules[i]!;
+    const inModule = lessonsByModule.get(mod.id);
+    if (!inModule || inModule.length === 0) continue;
+
+    let completed = 0;
+    let minOpened = Infinity;
+    const unfinished: Array<{ id: number; status: string; title: string }> = [];
+
+    for (let j = 0; j < inModule.length; j += 1) {
+      const lesson = inModule[j]!;
+      if (isCompleted(lesson)) {
+        completed += 1;
+      } else {
+        unfinished.push({ id: lesson.id, status: lesson.status, title: lesson.title });
+      }
+      if (lesson.availableAt) {
+        const opened = Date.parse(lesson.availableAt);
+        if (Number.isFinite(opened) && opened <= now && opened < minOpened) {
+          minOpened = opened;
+        }
+      }
+    }
+
+    const openedAt = minOpened < Infinity ? new Date(minOpened).toISOString() : null;
+    const row = {
+      completed,
+      name: mod.name,
+      // Ed lessons have no due dates; a module counts as released once its first lesson opens.
+      openedAt,
+      total: inModule.length,
+      unfinished,
+    };
+    if (openedAt) released.push(row);
+    else unreleased.push(row);
+  }
+
+  released.sort((left, right) => String(left.openedAt).localeCompare(String(right.openedAt)));
+  const ordered = [...released, ...unreleased];
 
   const label = courseLabel(course);
   const behind = released.slice(0, -1).reduce((sum, row) => sum + row.total - row.completed, 0);
@@ -150,7 +239,7 @@ export async function buildLessonProgress(
     ? `${label} has no Ed lessons; its material is probably in another system.`
     : [
       `${label}: ${behind} unfinished lessons in released modules before the latest one. ` +
-        `${rows.length - released.length} modules are not released yet.`,
+        `${unreleased.length} modules are not released yet.`,
       ...released.map((row) =>
         `- ${row.name}: ${row.completed}/${row.total} completed` +
         (row.unfinished.length ? `; left: ${row.unfinished.map((lesson) => lesson.title).join("; ")}` : "")
@@ -198,22 +287,141 @@ export async function buildLessonGuide(client: EdClient, input: GuideInput): Pro
   };
 }
 
-/** Pages newest-first until a page ends before the cutoff; pinned threads never end the walk. */
+/**
+ * Pages newest-first until a page ends before the cutoff; pinned threads never end the walk.
+ * Uses speculative parallel batches past page 1 to cut multi-page widget latency 3x.
+ */
 async function fetchThreadsSince(
   client: EdClient,
   courseId: number,
   since: number
 ): Promise<Thread[]> {
+  const fetchPage = async (offset: number, fresh = false): Promise<{ fromCache: boolean; threads: Thread[] }> => {
+    if (typeof client.fetchThreadsPageWithMeta === "function") {
+      return client.fetchThreadsPageWithMeta(courseId, {
+        ...(fresh ? { fresh: true } : {}),
+        limit: PAGE_SIZE,
+        offset,
+        sort: "new",
+      });
+    }
+    return {
+      fromCache: false,
+      threads: await client.fetchThreads(courseId, {
+        ...(fresh ? { fresh: true } : {}),
+        limit: PAGE_SIZE,
+        offset,
+        sort: "new",
+      }),
+    };
+  };
+
+  const first = await fetchPage(0);
+  if (reachedCutoff(first.threads, since)) {
+    return first.threads;
+  }
+
+  const seenIds = new Set<number>();
   const threads: Thread[] = [];
-  for (let page = 0; page < THREAD_PAGE_CAP; page += 1) {
-    const batch = await client.fetchThreads(courseId, { limit: PAGE_SIZE, offset: page * PAGE_SIZE, sort: "new" });
-    threads.push(...batch);
-    const oldest = batch.filter((thread) => !thread.isPinned).at(-1);
-    if (batch.length < PAGE_SIZE || (oldest && Date.parse(oldest.createdAt) < since)) {
-      break;
+  const appendUnique = (batch: Thread[]): void => {
+    for (const thread of batch) {
+      if (!seenIds.has(thread.id)) {
+        seenIds.add(thread.id);
+        threads.push(thread);
+      }
+    }
+  };
+  const pageSlices: Array<{ fromCache: boolean; offset: number; threads: Thread[] }> = [
+    { fromCache: first.fromCache, offset: 0, threads: first.threads },
+  ];
+  appendUnique(first.threads);
+
+  let forceFresh = !first.fromCache;
+  let cachedRefreshed = false;
+  const refreshEarlierCached = async (): Promise<boolean> => {
+    forceFresh = true;
+    if (cachedRefreshed) return false;
+    const cachedIndices: number[] = [];
+    for (let i = 0; i < pageSlices.length; i += 1) {
+      if (pageSlices[i]!.fromCache) cachedIndices.push(i);
+    }
+    if (cachedIndices.length === 0) return false;
+    cachedRefreshed = true;
+    const refreshed = await Promise.all(
+      cachedIndices.map((i) => fetchPage(pageSlices[i]!.offset, true))
+    );
+    let cutoffOnCached = false;
+    for (let i = 0; i < cachedIndices.length; i += 1) {
+      const sliceIdx = cachedIndices[i]!;
+      const fresh = refreshed[i]!;
+      pageSlices[sliceIdx] = {
+        fromCache: false,
+        offset: pageSlices[sliceIdx]!.offset,
+        threads: fresh.threads,
+      };
+      if (reachedCutoff(fresh.threads, since)) {
+        cutoffOnCached = true;
+      }
+    }
+    seenIds.clear();
+    threads.length = 0;
+    for (const slice of pageSlices) {
+      appendUnique(slice.threads);
+    }
+    return cutoffOnCached;
+  };
+
+  for (let page = 1; page < THREAD_PAGE_CAP; page += THREAD_SPECULATIVE_BATCH) {
+    const batchCount = Math.min(THREAD_SPECULATIVE_BATCH, THREAD_PAGE_CAP - page);
+    const outcomes = await Promise.allSettled(
+      Array.from({ length: batchCount }, (_, idx) => fetchPage((page + idx) * PAGE_SIZE, forceFresh))
+    );
+    const batchHasLive = outcomes.some(
+      (outcome) => outcome.status === "fulfilled" && !outcome.value.fromCache
+    );
+    if (batchHasLive) {
+      if (await refreshEarlierCached()) {
+        return threads;
+      }
+    }
+    for (let idx = 0; idx < outcomes.length; idx += 1) {
+      const outcome = outcomes[idx]!;
+      if (outcome.status === "rejected") {
+        throw outcome.reason;
+      }
+      const pageOffset = (page + idx) * PAGE_SIZE;
+      let { fromCache, threads: batch } = outcome.value;
+      if (forceFresh && fromCache) {
+        const refreshedPage = await fetchPage(pageOffset, true);
+        fromCache = refreshedPage.fromCache;
+        batch = refreshedPage.threads;
+      }
+      if (!fromCache && (await refreshEarlierCached())) {
+        return threads;
+      }
+      pageSlices.push({
+        fromCache,
+        offset: pageOffset,
+        threads: batch,
+      });
+      appendUnique(batch);
+      if (reachedCutoff(batch, since)) {
+        return threads;
+      }
     }
   }
   return threads;
+}
+
+function reachedCutoff(batch: Thread[], since: number): boolean {
+  if (batch.length < PAGE_SIZE) return true;
+  for (let i = batch.length - 1; i >= 0; i -= 1) {
+    const thread = batch[i]!;
+    if (!thread.isPinned) {
+      return Date.parse(thread.createdAt) < since;
+    }
+  }
+  return false;
 }
 
 function isAnnouncement(thread: Thread): boolean {
@@ -222,13 +430,6 @@ function isAnnouncement(thread: Thread): boolean {
 
 function isCompleted(lesson: Lesson): boolean {
   return lesson.status.toLowerCase() === "completed";
-}
-
-function earliestOpening(lessons: Lesson[], now: number): string | null {
-  const opened = lessons
-    .map((lesson) => Date.parse(lesson.availableAt))
-    .filter((time) => Number.isFinite(time) && time <= now);
-  return opened.length ? new Date(Math.min(...opened)).toISOString() : null;
 }
 
 function excerpt(document: string): string {

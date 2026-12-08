@@ -1,6 +1,5 @@
-import { HTMLElement, type Node, parse } from "node-html-parser";
-
 import type { Comment, Lesson, LessonSlide, Thread, User } from "./ed/models.js";
+import { renderEdXmlToMarkdown } from "./ed/xml.js";
 
 const ED_XML_TAG = /<(?:document|paragraph|heading|list|list-item|link|file|break|code|pre)\b/i;
 
@@ -60,66 +59,17 @@ export function slideToMarkdown(slide: LessonSlide): string {
 }
 
 export function renderEdText(source: string, headingOffset = 0): string {
-  if (!ED_XML_TAG.test(source)) {
+  if (!source.includes("<") || !ED_XML_TAG.test(source)) {
     return source;
   }
   if (/<document\b/i.test(source) && !/<\/document>/i.test(source)) {
     return source;
   }
   try {
-    const normalized = source.replace(/<link\b/gi, "<a").replace(/<\/link>/gi, "</a>");
-    const root = parse(normalized, { lowerCaseTagName: true });
-    return renderChildren(root, headingOffset).replace(/\n{3,}/g, "\n\n").trim();
+    return renderEdXmlToMarkdown(source, headingOffset);
   } catch {
     return source;
   }
-}
-
-function renderNode(node: Node, headingOffset: number): string {
-  if (!(node instanceof HTMLElement)) {
-    return node.textContent;
-  }
-  const tag = node.rawTagName.toLowerCase();
-  const content = renderChildren(node, headingOffset);
-  if (tag === "document") return content;
-  if (tag === "paragraph") return `${content.trim()}\n\n`;
-  if (tag === "break" || tag === "br") return "\n";
-  if (tag === "heading") {
-    const level = Math.min(6, Math.max(1, Number(node.getAttribute("level")) || 1) + headingOffset);
-    return `${"#".repeat(level)} ${content.trim()}\n\n`;
-  }
-  if (tag === "list") return renderList(node, headingOffset);
-  if (tag === "list-item") return content;
-  if (tag === "link" || tag === "a") {
-    const href = node.getAttribute("href") ?? node.getAttribute("url") ?? "";
-    return href ? `[${content.trim() || href}](${href})` : content;
-  }
-  if (tag === "file") {
-    const url = node.getAttribute("url") ?? "";
-    const name = node.getAttribute("filename") ?? node.getAttribute("name") ?? url;
-    return url ? `File: [${name}](${url})\n\n` : `File: ${name}\n\n`;
-  }
-  if (tag === "code") return `\`${content.trim()}\``;
-  if (tag === "pre") return `\n\`\`\`\n${node.textContent.trim()}\n\`\`\`\n\n`;
-  if (tag === "bold" || tag === "strong") return `**${content.trim()}**`;
-  if (tag === "italic" || tag === "em") return `*${content.trim()}*`;
-  return content;
-}
-
-function renderChildren(node: Node, headingOffset: number): string {
-  return node.childNodes.map((child) => renderNode(child, headingOffset)).join("");
-}
-
-function renderList(node: HTMLElement, headingOffset: number): string {
-  const ordered = node.getAttribute("style") === "number" || node.getAttribute("type") === "ordered";
-  const items = node.childNodes.filter(
-    (child): child is HTMLElement => child instanceof HTMLElement && child.rawTagName.toLowerCase() === "list-item"
-  );
-  return `${items.map((item, index) => {
-    const marker = ordered ? `${index + 1}.` : "-";
-    const body = renderChildren(item, headingOffset).trim().replace(/\n/g, "\n  ");
-    return `${marker} ${body}`;
-  }).join("\n")}\n\n`;
 }
 
 function appendComments(lines: string[], title: string, comments: Comment[]): void {

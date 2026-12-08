@@ -302,7 +302,7 @@ export const ED_OPERATIONS: readonly EdOperation[] = [
     ),
   }), async (client, { anonymous, body, category, courseId, private: isPrivate, title, type }) =>
     projectThreadDetail(await client.createThread(
-      await resolveCourseId(client, courseId),
+      await resolveCourseId(client, courseId, { fresh: true }),
       { anonymous, category, content: markdownToEdDocument(body), private: isPrivate, title, type }
     )), ["courseId"]),
 
@@ -325,15 +325,19 @@ export const ED_OPERATIONS: readonly EdOperation[] = [
       + "The comment must belong to threadId."
     ),
   }), async (client, { anonymous, as, body, private: isPrivate, threadId, toCommentId }) => {
-    const thread = await client.fetchThread(threadId);
-    if (toCommentId !== undefined) {
-      assertCommentInThread(thread, toCommentId);
+    let replyType = as;
+    if (toCommentId !== undefined || replyType === undefined) {
+      const thread = await client.fetchThread(threadId, { fresh: true });
+      if (toCommentId !== undefined) {
+        assertCommentInThread(thread, toCommentId);
+      }
+      replyType ??= defaultReplyType(thread.type);
     }
     const input = {
       anonymous,
       content: markdownToEdDocument(body),
       private: isPrivate,
-      type: as ?? defaultReplyType(thread.type),
+      type: replyType,
     };
     const comment = toCommentId === undefined
       ? await client.createThreadReply(threadId, input)
@@ -343,9 +347,11 @@ export const ED_OPERATIONS: readonly EdOperation[] = [
 
   operation("list_modules", "List lesson modules", "read", z.object({ courseId: COURSE_REFERENCE }), async (client, { courseId }) => {
     const { lessons, modules } = await client.fetchLessons(await resolveCourseId(client, courseId));
-    return modules.map((module) =>
-      projectModule(module, lessons.filter((lesson) => lesson.moduleId === module.id).length)
-    );
+    const counts = new Map<number, number>();
+    for (const lesson of lessons) {
+      counts.set(lesson.moduleId, (counts.get(lesson.moduleId) ?? 0) + 1);
+    }
+    return modules.map((module) => projectModule(module, counts.get(module.id) ?? 0));
   }, ["courseId"]),
 ];
 
