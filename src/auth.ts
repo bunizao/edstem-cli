@@ -3,7 +3,7 @@ import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 
 import type { Ui } from "@bunizao/cli-kit";
-import { CliError } from "./errors.js";
+import { EdCliError as CliError } from "./cli-error.js";
 import { ED_REGIONS, isEdRegion, parseRegion, type EdRegion } from "./regions.js";
 
 // The region is unknown until a token has been tried, so without one point at AU and name the others.

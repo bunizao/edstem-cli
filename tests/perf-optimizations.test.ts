@@ -1,9 +1,12 @@
-import { mkdtemp, readdir, rm } from "node:fs/promises";
+import { mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { createProgram, hasSinceLastFlag, run, type CliRuntime } from "../src/cli.js";
+import { CLI_ROOT_HELP } from "../src/cli-help.js";
+import { loadConfig } from "../src/config.js";
 import { downloadLessonFiles } from "../src/download.js";
 import { createMemoryReadCache, EdClient, type EdReadCache, type FetchLike } from "../src/ed/client.js";
 import { listThreadFiles } from "../src/ed/files.js";
@@ -12,8 +15,22 @@ import { listGrades, listThreads, readLessons } from "../src/ed/operations.js";
 import { decodeHtmlEntities, extractEdFileTags } from "../src/ed/xml.js";
 import { renderEdText } from "../src/markdown.js";
 import { buildForumCatchup } from "../src/mcp/widgets.js";
+import { createFlatFileReadCache } from "../src/read-cache.js";
+import { clearDiskUserCache, readDiskUserCache, writeDiskUserCache } from "../src/user-cache.js";
 
 describe("performance optimizations and edge cases", () => {
+  const dirs: string[] = [];
+
+  afterEach(async () => {
+    await Promise.all(dirs.splice(0).map((d) => rm(d, { force: true, recursive: true })));
+  });
+
+  async function tempDir(prefix: string): Promise<string> {
+    const dir = await mkdtemp(join(tmpdir(), prefix));
+    dirs.push(dir);
+    return dir;
+  }
+
   it("renders Ed XML entities, pre blocks, lists, and self-closing links accurately", () => {
     const xml = [
       '<document version="2.0">',
@@ -77,6 +94,87 @@ describe("performance optimizations and edge cases", () => {
     ]);
   });
 
+  it("handles inline YAML comments, complex YAML fallback, and mtime invalidation in loadConfig", async () => {
+    const dir = await tempDir("edstem-cfg-");
+    const file = join(dir, "config.yaml");
+    await writeFile(file, "fetch:\n  count: 25 # inline comment\nrateLimit:\n  maxRetries: 4\n  retryBaseDelay: 1.5\n", "utf8");
+    expect(await loadConfig(file)).toMatchObject({ fetchCount: 25, maxRetries: 4, retryBaseDelayMs: 1500 });
+
+    // Complex flow YAML triggers dynamic `yaml` fallback
+    await writeFile(file, "{ fetch: { count: 42 }, rateLimit: { maxRetries: 2, retryBaseDelay: 0.5 } }\n", "utf8");
+    expect(await loadConfig(file)).toMatchObject({ fetchCount: 42, maxRetries: 2, retryBaseDelayMs: 500 });
+  });
+
+  it("caches and isolates user metadata by base URL and token hash on disk", async () => {
+    const dir = await tempDir("edstem-ucache-");
+    const cacheFile = join(dir, "user-cache.json");
+    const sample = {
+      courses: [{ code: "CS101", id: 100, name: "Intro", role: "student", session: "S1", status: "active", year: "2026" }],
+      user: { avatar: "", courseRole: "student", email: "a@b.c", id: 1, name: "A", role: "student" },
+    };
+    await writeDiskUserCache(cacheFile, "https://edstem.org/api/", "tok-1", sample);
+    expect(await readDiskUserCache(cacheFile, "https://edstem.org/api/", "tok-1")).toEqual(sample);
+    expect(await readDiskUserCache(cacheFile, "https://edstem.org/api/", "tok-2")).toBeUndefined();
+    expect(await readDiskUserCache(cacheFile, "https://us.edstem.org/api/", "tok-1")).toBeUndefined();
+    await clearDiskUserCache(cacheFile);
+    expect(await readDiskUserCache(cacheFile, "https://edstem.org/api/", "tok-1")).toBeUndefined();
+  });
+
+  it("skips pre-flight fetchThread on replies send when numeric ID + --as + no --to", async () => {
+    const fetch = vi.fn<FetchLike>(async (_input, init) => {
+      if (init?.method === "POST") {
+        return new Response(JSON.stringify({ comment: { id: 9999, type: "comment", user_id: 1 } }), { status: 200 });
+      }
+      throw new Error("Unexpected GET");
+    });
+    const client = new EdClient({ fetch, token: "secret" });
+    const stdout: string[] = [];
+    const stderr: string[] = [];
+    const runtime: CliRuntime = {
+      createClient: async () => client,
+      createClientForToken: async () => client,
+      defaultFetchCount: async () => 30,
+      interactive: false,
+      isTTY: false,
+      openTokenPage: async () => {},
+      readStdinLine: async () => "",
+      tokenFile: "/missing",
+      writeStderr: (t) => stderr.push(t),
+      writeStdout: (t) => stdout.push(t),
+    };
+
+    const code = await run(
+      ["node", "edstem", "replies", "send", "5001", "--as", "comment", "--body", "Hello", "--yes", "--json"],
+      runtime
+    );
+    expect(code).toBe(0);
+    expect(fetch).toHaveBeenCalledOnce();
+    expect(fetch.mock.calls[0]?.[1]?.method).toBe("POST");
+    expect(JSON.parse(stdout.join(""))).toMatchObject({ id: 9999, threadId: 5001 });
+  });
+
+  it("fails fast on invalid flag combinations before creating a client", async () => {
+    const createClient = vi.fn();
+    const stderr: string[] = [];
+    const runtime: CliRuntime = {
+      createClient,
+      createClientForToken: vi.fn(),
+      defaultFetchCount: async () => 30,
+      interactive: false,
+      isTTY: false,
+      openTokenPage: async () => {},
+      readStdinLine: async () => "",
+      tokenFile: "/missing",
+      writeStderr: (t) => stderr.push(t),
+      writeStdout: () => {},
+    };
+
+    expect(await run(["node", "edstem", "threads", "100", "--answered", "--unanswered", "--json"], runtime)).toBe(2);
+    expect(await run(["node", "edstem", "files", "get", "thread:5001", "--slide", "10", "--json"], runtime)).toBe(2);
+    expect(await run(["node", "edstem", "threads", "show", "not-a-ref", "--json"], runtime)).toBe(2);
+    expect(createClient).not.toHaveBeenCalled();
+  });
+
   it("uses 100-item speculative parallel batches to scan deep forums in listThreads and widgets", async () => {
     const makePage = (offset: number, size: number) =>
       Array.from({ length: size }, (_, i) => ({
@@ -118,6 +216,54 @@ describe("performance optimizations and edge cases", () => {
     const catchup = await buildForumCatchup(client, 100, 14);
     expect((catchup.view.threads as unknown[]).length).toBe(900);
     expect(maxInFlight).toBeGreaterThan(1);
+  });
+
+  it("keeps fast-path CLI_ROOT_HELP aligned with Commander non-TTY help output", () => {
+    const program = createProgram();
+    program.configureOutput({
+      getOutHasColors: () => false,
+      getOutHelpWidth: () => undefined as unknown as number,
+    });
+    // Normalize inter-column padding so parity holds across cli-kit 0.11 (padded) and compact non-TTY layouts.
+    const normalize = (text: string) =>
+      text.split("\n").map((line) => line.replace(/^(\s{2}\S.*?)\s{2,}/, "$1  ")).join("\n");
+    expect(normalize(CLI_ROOT_HELP)).toBe(normalize(program.helpInformation()));
+  });
+
+  it("supports flat-file read cache round-trip, isolation, TTL expiry, bypass, and targeted invalidation", async () => {
+    const cacheRoot = await tempDir("edstem-rcache-");
+    const c1 = createFlatFileReadCache("https://edstem.org/api/", "tok-1", { cacheRoot });
+    const c2 = createFlatFileReadCache("https://edstem.org/api/", "tok-2", { cacheRoot });
+
+    await c1.set("threads", "100:30:0:new", { items: [1, 2, 3] }, 60_000);
+    await c1.set("lessons", "100", { lessons: ["L1"] }, 60_000);
+
+    expect(await c1.get("threads", "100:30:0:new")).toEqual({ items: [1, 2, 3] });
+    expect(await c2.get("threads", "100:30:0:new")).toBeUndefined();
+
+    // Bypass mode skips reads but still permits refreshing disk entries
+    const bypass = createFlatFileReadCache("https://edstem.org/api/", "tok-1", { cacheRoot, readOnlyBypass: true });
+    expect(await bypass.get("threads", "100:30:0:new")).toBeUndefined();
+    await bypass.set("threads", "100:30:0:new", { items: [4, 5] }, 60_000);
+    expect(await c1.get("threads", "100:30:0:new")).toEqual({ items: [4, 5] });
+
+    // Kind-specific bypass leaves other kinds cached
+    const threadBypass = createFlatFileReadCache("https://edstem.org/api/", "tok-1", {
+      bypassReadKinds: ["threads"],
+      cacheRoot,
+    });
+    expect(await threadBypass.get("threads", "100:30:0:new")).toBeUndefined();
+    expect(await threadBypass.get("lessons", "100")).toEqual({ lessons: ["L1"] });
+
+    // Targeted invalidation clears only specified kinds
+    await c1.invalidate(["threads"]);
+    expect(await c1.get("threads", "100:30:0:new")).toBeUndefined();
+    expect(await c1.get("lessons", "100")).toEqual({ lessons: ["L1"] });
+
+    // TTL expiry
+    await c1.set("thread", "id:1", { id: 1 }, 1);
+    await new Promise((r) => setTimeout(r, 10));
+    expect(await c1.get("thread", "id:1")).toBeUndefined();
   });
 
   it("raw-JSON pre-filter matches identical threads as filterThreads and invalidates readCache on writes", async () => {
@@ -821,5 +967,301 @@ describe("performance optimizations and edge cases", () => {
 
     const client = new EdClient({ fetch, maxRetries: 0, token: "secret", userCacheTtlMs: 0 });
     expect(await listGrades(client, 42, [])).toEqual([]);
+  });
+
+  it("bypasses stale read cache for pre-mutation reads (threads star and replies send --to)", async () => {
+    const cacheRoot = await tempDir("edstem-premut-");
+    const readCache = createFlatFileReadCache("https://edstem.org/api/", "secret", { cacheRoot });
+
+    let liveStarred = false;
+    let liveComments = [{ id: 900, type: "comment", user_id: 2 }];
+    let starPosted = 0;
+    let replyPosted = 0;
+
+    // Seed stale disk cache: starred=true and missing comment 900
+    await readCache.set("thread", "id:5001", {
+      answers: [], author: null, category: "", comments: [], content: "", courseId: 100,
+      createdAt: "", document: "", id: 5001, isAnonymous: false, isAnswered: false,
+      isEndorsed: false, isLocked: false, isPinned: false, isPrivate: false, isSeen: false,
+      isStarred: true, isWatched: false,
+      metrics: { flagCount: 0, newReplyCount: 0, replyCount: 0, starCount: 0, uniqueViewCount: 0, unresolvedCount: 0, viewCount: 0, voteCount: 0 },
+      number: 1, subcategory: "", subsubcategory: "", title: "Stale", type: "question",
+      updatedAt: "", userId: 1, vote: 0,
+    }, 60_000);
+
+    const fetch = vi.fn<FetchLike>(async (input, init) => {
+      const url = new URL(String(input));
+      if (init?.method === "POST" && url.pathname.endsWith("/threads/5001/star")) {
+        starPosted += 1;
+        liveStarred = true;
+        return new Response("", { status: 200 });
+      }
+      if (init?.method === "POST" && url.pathname.endsWith("/comments/900/comments")) {
+        replyPosted += 1;
+        return new Response(JSON.stringify({ comment: { id: 901, type: "comment", user_id: 1 } }), { status: 200 });
+      }
+      return new Response(JSON.stringify({
+        thread: {
+          answers: [], comments: liveComments, content: "", course_id: 100, id: 5001,
+          is_starred: liveStarred, number: 1, title: "Live", type: "question", user_id: 1,
+        },
+        users: [],
+      }), { status: 200 });
+    });
+
+    const client = new EdClient({ fetch, readCache, token: "secret" });
+    const stdout: string[] = [];
+    const runtime: CliRuntime = {
+      createClient: async () => client,
+      createClientForToken: async () => client,
+      defaultFetchCount: async () => 30,
+      interactive: false,
+      isTTY: false,
+      openTokenPage: async () => {},
+      readStdinLine: async () => "",
+      tokenFile: "/missing",
+      writeStderr: () => {},
+      writeStdout: (t) => stdout.push(t),
+    };
+
+    // Must ignore stale isStarred=true cache and actually POST /star
+    expect(await run(["node", "edstem", "threads", "star", "5001", "--yes", "--json"], runtime)).toBe(0);
+    expect(starPosted).toBe(1);
+    expect(JSON.parse(stdout.join(""))).toMatchObject({ action: "star", changed: true, threadId: 5001 });
+
+    // Re-seed stale cache without comment 900 -> replies send --to 900 must fetch live & succeed
+    stdout.length = 0;
+    await readCache.set("thread", "id:5001", {
+      answers: [], author: null, category: "", comments: [], content: "", courseId: 100,
+      createdAt: "", document: "", id: 5001, isAnonymous: false, isAnswered: false,
+      isEndorsed: false, isLocked: false, isPinned: false, isPrivate: false, isSeen: false,
+      isStarred: true, isWatched: false,
+      metrics: { flagCount: 0, newReplyCount: 0, replyCount: 0, starCount: 0, uniqueViewCount: 0, unresolvedCount: 0, viewCount: 0, voteCount: 0 },
+      number: 1, subcategory: "", subsubcategory: "", title: "Stale", type: "question",
+      updatedAt: "", userId: 1, vote: 0,
+    }, 60_000);
+    expect(await run(["node", "edstem", "replies", "send", "5001", "--to", "900", "--body", "Hi", "--yes", "--json"], runtime)).toBe(0);
+    expect(replyPosted).toBe(1);
+  });
+
+  it("refreshes stale disk cache when --fresh readOnlyBypass fetches fresh data", async () => {
+    const cacheRoot = await tempDir("edstem-fresh-");
+    const normalCache = createFlatFileReadCache("https://edstem.org/api/", "secret", { cacheRoot });
+    await normalCache.set("thread", "id:77", {
+      answers: [], author: null, category: "", comments: [], content: "", courseId: 100,
+      createdAt: "", document: "", id: 77, isAnonymous: false, isAnswered: false,
+      isEndorsed: false, isLocked: false, isPinned: false, isPrivate: false, isSeen: false,
+      isStarred: false, isWatched: false,
+      metrics: { flagCount: 0, newReplyCount: 0, replyCount: 0, starCount: 0, uniqueViewCount: 0, unresolvedCount: 0, viewCount: 0, voteCount: 0 },
+      number: 7, subcategory: "", subsubcategory: "", title: "Stale Title", type: "post",
+      updatedAt: "", userId: 1, vote: 0,
+    }, 60_000);
+
+    let liveFetches = 0;
+    const fetch = vi.fn<FetchLike>(async () => {
+      liveFetches += 1;
+      return new Response(JSON.stringify({
+        thread: { id: 77, number: 7, course_id: 100, title: "Fresh Title", type: "post", answers: [], comments: [] },
+        users: [],
+      }), { status: 200 });
+    });
+
+    // --fresh mode: bypass reads, but write fresh data back to disk
+    const freshCache = createFlatFileReadCache("https://edstem.org/api/", "secret", { cacheRoot, readOnlyBypass: true });
+    const freshClient = new EdClient({ fetch, readCache: freshCache, token: "secret" });
+    const freshThread = await freshClient.fetchThread(77);
+    expect(freshThread.title).toBe("Fresh Title");
+    expect(liveFetches).toBe(1);
+
+    // Subsequent normal run reads the refreshed disk cache without hitting Ed
+    const warmClient = new EdClient({ fetch, readCache: normalCache, token: "secret" });
+    const warmThread = await warmClient.fetchThread(77);
+    expect(warmThread.title).toBe("Fresh Title");
+    expect(liveFetches).toBe(1);
+  });
+
+  it("defers ambiguous YAML 1.2 constructs and prototype keys safely to the full YAML parser", async () => {
+    const dir = await tempDir("edstem-yaml-hard-");
+    const file = join(dir, "config.yaml");
+
+    // YAML 1.2 hex integer & scientific float + comment-only & prototype safety
+    await writeFile(file, "# comment only\n", "utf8");
+    expect(await loadConfig(file)).toMatchObject({ fetchCount: 30, maxRetries: 3, retryBaseDelayMs: 1000 });
+
+    await writeFile(file, "fetch:\n  count: 0x10\nrateLimit:\n  maxRetries: 2\n  retryBaseDelay: 1e0\n", "utf8");
+    expect(await loadConfig(file)).toMatchObject({ fetchCount: 16, maxRetries: 2, retryBaseDelayMs: 1000 });
+
+    await writeFile(file, "__proto__:\n  polluted: true\nfetch:\n  count: 15\n", "utf8");
+    expect(await loadConfig(file)).toMatchObject({ fetchCount: 15 });
+    expect(({} as Record<string, unknown>).polluted).toBeUndefined();
+
+    // Duplicate keys must fall back to full YAML parser (which throws YAMLParseError)
+    await writeFile(file, "fetch:\n  count: 10\n  count: 20\n", "utf8");
+    await expect(loadConfig(file)).rejects.toThrow();
+  });
+
+  it("resolves non-numeric UNIT freshly on mutating commands so newly ambiguous codes fail safely", async () => {
+    const staleUser = {
+      courses: [{ code: "CS101", id: 100, name: "CS 101", role: "student", session: "S1", status: "active", year: "2026" }],
+      user: { avatar: "", courseRole: "student", email: "a@b.c", id: 1, name: "A", role: "student" },
+    };
+    const fetch = vi.fn<FetchLike>(async (input) => {
+      const url = new URL(String(input));
+      if (url.pathname === "/api/user") {
+        // Live Ed now has TWO CS101 courses -> ambiguous!
+        return Response.json({
+          courses: [
+            { course: { code: "CS101", id: 100, name: "CS 101 S1", session: "S1", status: "active", year: "2026" }, role: { role: "student" } },
+            { course: { code: "CS101", id: 200, name: "CS 101 S2", session: "S2", status: "active", year: "2026" }, role: { role: "student" } },
+          ],
+          user: { id: 1, name: "A" },
+        });
+      }
+      throw new Error(`Unexpected mutation request: ${url.pathname}`);
+    });
+
+    const client = new EdClient({ fetch, initialUser: staleUser, token: "secret" });
+    const stderr: string[] = [];
+    const runtime: CliRuntime = {
+      createClient: async () => client,
+      createClientForToken: async () => client,
+      defaultFetchCount: async () => 30,
+      interactive: false,
+      isTTY: false,
+      openTokenPage: async () => {},
+      readStdinLine: async () => "",
+      tokenFile: "/missing",
+      writeStderr: (t) => stderr.push(t),
+      writeStdout: () => {},
+    };
+
+    expect(await run(["node", "edstem", "threads", "star", "CS101#1", "--yes", "--json"], runtime)).toBe(2);
+    expect(stderr.join("")).toContain("is ambiguous");
+    stderr.length = 0;
+    expect(await run(["node", "edstem", "threads", "send", "CS101", "--title", "T", "--body", "B", "--yes", "--json"], runtime)).toBe(2);
+    expect(stderr.join("")).toContain("is ambiguous");
+  });
+
+  it("still invalidates previously cached disk entries when writeDisabled (EDSTEM_NO_CACHE=1) runs a write", async () => {
+    const cacheRoot = await tempDir("edstem-nocache-inv-");
+    const normal = createFlatFileReadCache("https://edstem.org/api/", "tok", { cacheRoot });
+    await normal.set("thread", "id:55", { title: "Cached" }, 60_000);
+    expect(await normal.get("thread", "id:55")).toEqual({ title: "Cached" });
+
+    // Opt-out client skips reads & fills, but invalidate() MUST still clear disk entries
+    const optOut = createFlatFileReadCache("https://edstem.org/api/", "tok", {
+      cacheRoot,
+      readOnlyBypass: true,
+      writeDisabled: true,
+    });
+    expect(await optOut.get("thread", "id:55")).toBeUndefined();
+    await optOut.set("thread", "id:99", { title: "ShouldNotWrite" }, 60_000);
+    expect(await normal.get("thread", "id:99")).toBeUndefined();
+
+    await optOut.invalidate(["thread"]);
+    expect(await normal.get("thread", "id:55")).toBeUndefined();
+  });
+
+  it("blocks cross-process stale disk fills even when invalidation runs against a cold cache directory", async () => {
+    const cacheRoot = await tempDir("edstem-cold-xproc-");
+    const reader = createFlatFileReadCache("https://edstem.org/api/", "tok", { cacheRoot });
+    const mutator = createFlatFileReadCache("https://edstem.org/api/", "tok", {
+      cacheRoot,
+      readOnlyBypass: true,
+      writeDisabled: true,
+    });
+
+    // Reader starts on a completely cold cache (scopeDir does not exist yet)
+    const gen1 = await reader.captureGeneration!("thread");
+    expect(await reader.get("thread", "id:77")).toBeUndefined();
+
+    // Another process runs a mutation while reader's fetch is in flight, before scopeDir exists
+    await mutator.invalidate(["thread"]);
+
+    // Reader finishes its stale fetch and attempts to commit to disk -> must be discarded
+    await reader.set("thread", "id:77", { title: "Stale" }, 60_000, gen1);
+    const freshReader = createFlatFileReadCache("https://edstem.org/api/", "tok", { cacheRoot });
+    expect(await freshReader.get("thread", "id:77")).toBeUndefined();
+
+    // Subsequent fresh read after invalidation caches normally under the new generation
+    const gen2 = await freshReader.captureGeneration!("thread");
+    await freshReader.set("thread", "id:77", { title: "Fresh" }, 60_000, gen2);
+    expect(await freshReader.get("thread", "id:77")).toEqual({ title: "Fresh" });
+
+    // Full invalidate() without kinds also advances generation markers against concurrent cold readers
+    const reader2 = createFlatFileReadCache("https://edstem.org/api/", "tok", { cacheRoot });
+    const gen3 = await reader2.captureGeneration!("thread");
+    expect(await reader2.get("thread", "id:88")).toBeUndefined();
+    await mutator.invalidate();
+    await reader2.set("thread", "id:88", { title: "StaleAfterFull" }, 60_000, gen3);
+    expect(await freshReader.get("thread", "id:88")).toBeUndefined();
+  });
+
+  it("isolates per-request disk cache generation snapshots for { fresh: true } and overlapping GETs", async () => {
+    const cacheRoot = await tempDir("edstem-fresh-overlap-");
+    const readCache = createFlatFileReadCache("https://edstem.org/api/", "tok", { cacheRoot });
+    const mutator = createFlatFileReadCache("https://edstem.org/api/", "tok", {
+      cacheRoot,
+      readOnlyBypass: true,
+      writeDisabled: true,
+    });
+
+    let req1Started!: () => void;
+    const req1StartedP = new Promise<void>((r) => { req1Started = r; });
+    let releaseReq1!: () => void;
+    const req1Gate = new Promise<void>((r) => { releaseReq1 = r; });
+    let req2Started!: () => void;
+    const req2StartedP = new Promise<void>((r) => { req2Started = r; });
+    let releaseReq2!: () => void;
+    const req2Gate = new Promise<void>((r) => { releaseReq2 = r; });
+
+    let call = 0;
+    const fetch = vi.fn<FetchLike>(async () => {
+      call += 1;
+      const myCall = call;
+      if (myCall === 1) {
+        req1Started();
+        await req1Gate;
+        return Response.json({ thread: { id: 500, number: 1, title: "StaleFreshOrOverlap", type: "post" }, users: [] });
+      }
+      if (myCall === 2) {
+        req2Started();
+        await req2Gate;
+        return Response.json({ thread: { id: 500, number: 1, title: "NewerRead", type: "post" }, users: [] });
+      }
+      return Response.json({ thread: { id: 500, number: 1, title: "LiveV3", type: "post" }, users: [] });
+    });
+
+    const client = new EdClient({ fetch, readCache, token: "tok" });
+
+    // Case A: { fresh: true } starts BEFORE cross-process invalidation and overlaps with a newer GET
+    const req1 = client.fetchThread(500, { fresh: true });
+    await req1StartedP;
+
+    // Cross-process invalidation bumps disk generation
+    await mutator.invalidate(["thread"]);
+
+    // Overlapping GET on the SAME cache instance captures the NEW generation (must NOT overwrite req1's old gen!)
+    const req2 = client.fetchThread(500);
+    await req2StartedP;
+
+    // req1 finishes FIRST with stale payload -> MUST NOT write under the new generation!
+    releaseReq1();
+    expect((await req1).title).toBe("StaleFreshOrOverlap");
+    expect(await readCache.get("thread", "id:500")).toBeUndefined();
+
+    // req2 finishes with newer payload -> writes cleanly under the new generation!
+    releaseReq2();
+    expect((await req2).title).toBe("NewerRead");
+    expect((await readCache.get<{ title: string }>("thread", "id:500"))?.title).toBe("NewerRead");
+  });
+
+  it("detects whitespace-padded --since=last flags for thread cache bypass", () => {
+    expect(hasSinceLastFlag(["node", "edstem", "threads", "list", "100", "--since= last "])).toBe(true);
+    expect(hasSinceLastFlag(["node", "edstem", "threads", "list", "100", "--since=LAST"])).toBe(true);
+    expect(hasSinceLastFlag(["node", "edstem", "threads", "list", "100", "--since", " last "])).toBe(true);
+    expect(hasSinceLastFlag(["node", "edstem", "threads", "list", "100", "--since", "7d", "--since= last "])).toBe(true);
+    expect(hasSinceLastFlag(["node", "edstem", "threads", "list", "100", "--", "--since=last"])).toBe(false);
+    expect(hasSinceLastFlag(["node", "edstem", "threads", "list", "100", "--since=7d"])).toBe(false);
   });
 });

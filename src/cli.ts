@@ -26,7 +26,7 @@ import {
   type Ui,
 } from "@bunizao/cli-kit";
 import type { Command } from "commander";
-import { readFile } from "node:fs/promises";
+import { readFile, stat } from "node:fs/promises";
 
 import {
   defaultTokenFile,
@@ -36,16 +36,14 @@ import {
   removeToken,
   saveToken,
   tokenPageHint,
+  type LoadedToken,
 } from "./auth.js";
+import { EdCliError } from "./cli-error.js";
 import { EDSTEM_TAGLINE, EDSTEM_WORDMARK, showWordmark } from "./wordmark.js";
-import { openTokenPage } from "./browser.js";
 import { commandsJson, mutating } from "./commands.js";
 import { loadConfig } from "./config.js";
-import { downloadLessonFiles } from "./download.js";
-import type { UserWithCourses } from "./ed/models.js";
+import type { LessonFile, UserWithCourses } from "./ed/models.js";
 import { EdClient, type FetchLike, type ThreadAction } from "./ed/client.js";
-import { listLessonFiles, listThreadFiles } from "./ed/files.js";
-import { markdownToEdDocument } from "./ed/document.js";
 import {
   assertCommentInThread,
   defaultReplyType,
@@ -54,6 +52,7 @@ import {
   listLessons,
   listThreads,
   parseSinceValue,
+  parseThreadReference,
   readLessons,
   resolveCourse,
   resolveCourseId,
@@ -74,13 +73,8 @@ import {
   projectThreadDetail,
   projectThreadSummary,
 } from "./ed/projections.js";
-import { exportThreads } from "./export.js";
 import { normalizeEdError } from "./errors.js";
-import { lessonToMarkdown, slideToMarkdown, threadToMarkdown } from "./markdown.js";
 import { isMainModule } from "./main.js";
-import { writeGeneratedSkill } from "./skills.js";
-import { applyUpdate, checkForUpdate } from "./update.js";
-import { defaultStateFile, readThreadCursor, saveThreadCursor } from "./state.js";
 import { VERSION } from "./version.js";
 import { ED_REGIONS, parseRegion, type EdRegion } from "./regions.js";
 
@@ -176,6 +170,8 @@ export interface CliRuntime {
   fetch?: FetchLike;
   interactive: boolean;
   isTTY: boolean;
+  /** Optional cached token metadata from createClient to avoid double token-file reads. */
+  loadedToken?: () => Promise<LoadedToken>;
   readStdinLine: () => Promise<string>;
   tokenFile: string;
   stateFile?: string;
@@ -189,6 +185,7 @@ export interface CliRuntime {
 interface GlobalOptions extends FormatOptions {
   color?: boolean;
   dryRun?: boolean;
+  fresh?: boolean;
   output?: string;
   yes?: boolean;
 }
@@ -202,6 +199,7 @@ export function createProgram(runtime?: CliRuntime, ui: Ui = createUi({ interact
     version: VERSION,
     description: EDSTEM_TAGLINE,
   });
+  program.option("--fresh", "Bypass local caches and fetch fresh data from Ed.");
   banner(program, EDSTEM_WORDMARK);
 
   const auth = program.command("auth").description("Manage Ed authentication.");
@@ -249,6 +247,14 @@ export function createProgram(runtime?: CliRuntime, ui: Ui = createUi({ interact
       const { region, user } = found;
       const identity = projectIdentity(user);
       await saveToken(token, runtime.tokenFile, region);
+      const [{ clearDiskUserCache, defaultUserCacheFile }, { clearAllFlatFileCaches }] = await Promise.all([
+        import("./user-cache.js"),
+        import("./read-cache.js"),
+      ]);
+      await Promise.all([
+        clearDiskUserCache(defaultUserCacheFile(runtime.tokenFile)),
+        clearAllFlatFileCaches(),
+      ]);
       await writeValue(runtime, command, {
         authenticated: true,
         region,
@@ -260,24 +266,38 @@ export function createProgram(runtime?: CliRuntime, ui: Ui = createUi({ interact
     .description("Remove the saved Ed token file.")
     .action(mutationAction(runtime,
       () => ({ summary: `Remove the saved Ed token at ${runtime.tokenFile}.` }),
-      async () => ({
-        removed: await removeToken(runtime.tokenFile),
-        tokenFile: runtime.tokenFile,
-        ...(process.env.EDSTEM_TOKEN?.trim() ? { environment: true } : {}),
-      })
+      async () => {
+        const removed = await removeToken(runtime.tokenFile);
+        const [{ clearDiskUserCache, defaultUserCacheFile }, { clearAllFlatFileCaches }] = await Promise.all([
+          import("./user-cache.js"),
+          import("./read-cache.js"),
+        ]);
+        await Promise.all([
+          clearDiskUserCache(defaultUserCacheFile(runtime.tokenFile)),
+          clearAllFlatFileCaches(),
+        ]);
+        return {
+          removed,
+          tokenFile: runtime.tokenFile,
+          ...(process.env.EDSTEM_TOKEN?.trim() ? { environment: true } : {}),
+        };
+      }
     )));
   auth.command("status")
     .description("Verify the configured Ed token.")
     .action(outputAction(runtime, async (client) => {
-      const identity = projectIdentity(await client.fetchUser());
-      const { source, tokenFile, region, regionSource } = await loadTokenWithSource({ tokenFile: runtime.tokenFile });
+      // Always verify live against Ed, and reuse already-loaded token metadata when available.
+      const identity = projectIdentity(await client.fetchUser({ fresh: true }));
+      const { source, tokenFile, region, regionSource } = runtime.loadedToken
+        ? await runtime.loadedToken()
+        : await loadTokenWithSource({ tokenFile: runtime.tokenFile });
       return { authenticated: true, source, tokenFile, region, regionSource, user: identity.user };
     }));
 
   program.command("user")
     .description("Show the current Ed identity and enrolled units.")
     .action(outputAction(runtime, async (client) => {
-      const identity = projectIdentity(await client.fetchUser());
+      const identity = projectIdentity(await client.fetchUser({ fresh: true }));
       return { ...(identity.user as Record<string, unknown>), units: identity.courses };
     }));
 
@@ -288,7 +308,7 @@ export function createProgram(runtime?: CliRuntime, ui: Ui = createUi({ interact
     .description("List enrolled units.")
     .option("--archived", "Include archived units.")
     .action(outputAction(runtime, async (client, command) => {
-      const { courses } = await client.fetchUser();
+      const { courses } = await client.fetchUser({ fresh: true });
       const includeArchived = Boolean(command.opts().archived);
       return courses
         .filter((course) => includeArchived || course.status.toLowerCase() !== "archived")
@@ -308,18 +328,20 @@ export function createProgram(runtime?: CliRuntime, ui: Ui = createUi({ interact
       .description("List threads in a unit.")
       .argument("<unit>", "Unit ID or code", unitIdentifier)
   ).action(async (unit: string, _options: unknown, command: Command) => {
+    assertThreadFilterCombination(command.opts());
     const started = new Date();
     const client = await runtime.createClient();
     const options = await threadListOptions(runtime, command, unit, client, started);
     let incomplete = false;
-    const threads = await listThreads(client, { ...options, onIncomplete: () => { incomplete = true; } });
-    await writeValue(runtime, command, threads.map(projectThreadSummary));
+    const listed = await listThreads(client, { ...options, onIncomplete: () => { incomplete = true; } });
+    await writeValue(runtime, command, listed.map(projectThreadSummary));
     if (command.opts().since !== "last") return;
-    if (threads.length >= options.limit || incomplete) {
+    if (listed.length >= options.limit || incomplete) {
       runtime.writeStderr("Thread cursor unchanged: results reached --limit or the page cap; increase --limit to retrieve the remaining threads.\n");
       return;
     }
     if (shouldAdvanceCursor(command)) {
+      const { defaultStateFile, saveThreadCursor } = await import("./state.js");
       await saveThreadCursor(Number(options.courseId), started, runtime.stateFile ?? defaultStateFile());
     }
   });
@@ -328,42 +350,76 @@ export function createProgram(runtime?: CliRuntime, ui: Ui = createUi({ interact
       .description("Search threads in a unit by words in the title and body.").summary("Search threads in a unit")
       .argument("<unit>", "Unit ID or code", unitIdentifier)
       .argument("<query...>", "Words that must all appear in the title or body")
-  ).action(outputAction(runtime, async (client, command, unit: string, query: string[]) =>
-    (await listThreads(client, {
+  ).action(async (unit: string, query: string[], _options: unknown, command: Command) => {
+    assertThreadFilterCombination(command.opts());
+    const client = await runtime.createClient();
+    const result = (await listThreads(client, {
       ...await threadListOptions(runtime, command, unit, client),
       query: query.join(" "),
-    })).map(projectThreadSummary)
-  ));
+    })).map(projectThreadSummary);
+    await writeValue(runtime, command, result);
+  });
   withThreadFilters(threads.command("export")
     .description("Export a unit's forum and attachments to a local Markdown archive.")
     .argument("<unit>", "Unit ID or code", unitIdentifier)
     .requiredOption("--dest <directory>", "Archive directory.")
     .option("--no-files", "Keep remote attachment links without downloading.")
     .option("--force", "Rewrite completed thread files.")
-  ).action(outputAction(runtime, async (client, command, unit: string) => {
-    const filters = await threadListOptions(runtime, command, unit, client);
+  ).action(async (unit: string, _options: unknown, command: Command) => {
     const options = command.opts();
-    return exportThreads(client, {
-      ...filters, courseId: Number(filters.courseId),
-      limit: options.limit ?? options.max,
-      destination: options.dest, files: options.files, force: options.force,
-      progress: runtime.writeStderr,
-    });
-  }));
+    assertThreadFilterCombination(options);
+    await assertValidDestinationDirectory(options.dest);
+    const client = await runtime.createClient();
+    const filters = await threadListOptions(runtime, command, unit, client);
+    const { exportThreads } = await import("./export.js");
+    const useSpinner = ui.interactive && runtime.isTTY;
+    const spin = useSpinner ? ui.spinner() : undefined;
+    spin?.start(`Exporting forum threads for unit ${filters.courseId}...`);
+    try {
+      const result = await exportThreads(client, {
+        ...filters,
+        courseId: Number(filters.courseId),
+        limit: options.limit ?? options.max,
+        destination: options.dest,
+        files: options.files,
+        force: options.force,
+        progress: useSpinner ? () => {} : runtime.writeStderr,
+        onProgress: spin
+          ? ({ exported, skipped, files: fileCount, current }) => {
+              const tail = current !== undefined ? ` (#${current})` : "";
+              spin.message(`Exported ${exported} threads, ${skipped} skipped, ${fileCount} files${tail}`);
+            }
+          : undefined,
+      });
+      spin?.stop(`Exported ${result.threads} threads (${result.skipped} skipped, ${result.files} files)`);
+      await writeValue(runtime, command, result);
+    } catch (error) {
+      spin?.error("Forum export failed.");
+      throw error;
+    }
+  });
   threads.command("show")
     .description("Show a thread by ID or unit ID/code plus #number.").summary("Show a thread")
     .argument("<reference>", "Thread ID or unit ID/code plus #number")
     .option("--include-html", "Include Ed XML content.")
-    .action(outputAction(runtime, async (client, command, reference: string) => {
+    .action(async (reference: string, _options: unknown, command: Command) => {
+      parseThreadReference(reference);
+      const client = await runtime.createClient();
       const thread = await resolveThread(client, reference);
-      return projectThreadDetail(thread, { includeHtml: command.opts().includeHtml });
-    }));
+      await writeValue(runtime, command, projectThreadDetail(thread, { includeHtml: command.opts().includeHtml }));
+    });
   threads.command("read")
     .description("Read a thread body as Markdown.")
     .argument("<reference>", "Thread ID or unit ID/code plus #number")
-    .action(textAction(runtime, async (client, _command, reference: string) =>
-      threadToMarkdown(await resolveThread(client, reference))
-    ));
+    .action(async (reference: string, _options: unknown, command: Command) => {
+      parseThreadReference(reference);
+      const client = await runtime.createClient();
+      const [{ threadToMarkdown }, thread] = await Promise.all([
+        import("./markdown.js"),
+        resolveThread(client, reference),
+      ]);
+      await writeText(runtime, threadToMarkdown(thread), outputOptions(command).output);
+    });
 
   for (const action of THREAD_ACTIONS) {
     const command = threads.command(action)
@@ -383,12 +439,15 @@ export function createProgram(runtime?: CliRuntime, ui: Ui = createUi({ interact
         if (action === "mark-read" && !command.opts().all && !reference.includes("#") && !/^\d+$/.test(reference)) {
           throw new CliError("usage", "Marking a unit as read requires --all; use UNIT#number for one thread.");
         }
+        if (!command.opts().all) {
+          parseThreadReference(reference);
+        }
         const client = await runtime.createClient();
         if (command.opts().all) {
-          const courseId = await resolveCourseId(client, reference);
+          const courseId = await resolveCourseId(client, reference, { fresh: true });
           return { client, courseId, summary: `Mark ALL threads as read in unit ${reference}.` };
         }
-        const thread = await resolveThread(client, reference);
+        const thread = await resolveThread(client, reference, { fresh: true });
         const commentId = command.opts().comment as number | undefined;
         const comment = commentId === undefined ? undefined : assertCommentInThread(thread, commentId);
         const state = comment ?? thread;
@@ -434,7 +493,11 @@ export function createProgram(runtime?: CliRuntime, ui: Ui = createUi({ interact
     .action(mutationAction(runtime,
       async (command, unit: string) => {
         const options = command.opts();
-        const document = markdownToEdDocument(await readMarkdownBody(options, ui));
+        const [{ markdownToEdDocument }, body] = await Promise.all([
+          import("./ed/document.js"),
+          readMarkdownBody(options, ui),
+        ]);
+        const document = markdownToEdDocument(body);
         return {
           details: document,
           document,
@@ -444,7 +507,7 @@ export function createProgram(runtime?: CliRuntime, ui: Ui = createUi({ interact
       async (command, plan, unit: string) => {
         const client = await runtime.createClient();
         const options = command.opts();
-        const courseId = await resolveCourseId(client, unit);
+        const courseId = await resolveCourseId(client, unit, { fresh: true });
         return projectThreadDetail(await client.createThread(courseId, {
           anonymous: Boolean(options.anonymous),
           category: options.category,
@@ -475,9 +538,25 @@ export function createProgram(runtime?: CliRuntime, ui: Ui = createUi({ interact
     .option("--anonymous", "Post anonymously.")
     .action(mutationAction(runtime,
       async (command, reference: string) => {
+        const parsedRef = parseThreadReference(reference);
         const options = command.opts();
-        const document = markdownToEdDocument(await readMarkdownBody(options, ui));
-        const thread = await resolveThread(await runtime.createClient(), reference);
+        const [{ markdownToEdDocument }, body] = await Promise.all([
+          import("./ed/document.js"),
+          readMarkdownBody(options, ui),
+        ]);
+        const document = markdownToEdDocument(body);
+        // Skip pre-flight fetchThread when thread ID is numeric, --as is explicit, and --to is omitted.
+        if (parsedRef.kind === "id" && options.as !== undefined && options.to === undefined) {
+          const type = options.as as "answer" | "comment";
+          return {
+            details: document,
+            document,
+            summary: `Post a ${type} on thread ${theme().target(String(parsedRef.threadId))}.`,
+            threadId: parsedRef.threadId,
+            type,
+          };
+        }
+        const thread = await resolveThread(await runtime.createClient(), reference, { fresh: true });
         if (options.to !== undefined) {
           assertCommentInThread(thread, options.to);
         }
@@ -488,7 +567,7 @@ export function createProgram(runtime?: CliRuntime, ui: Ui = createUi({ interact
           summary: options.to === undefined
             ? `Post a ${type} on thread ${theme().target(String(thread.id))}.`
             : `Post a ${type} under comment ${theme().subject(String(options.to))} on thread ${theme().target(String(thread.id))}.`,
-          thread,
+          threadId: thread.id,
           type,
         };
       },
@@ -502,9 +581,9 @@ export function createProgram(runtime?: CliRuntime, ui: Ui = createUi({ interact
           type: plan.type,
         };
         const comment = options.to === undefined
-          ? await client.createThreadReply(plan.thread.id, input)
+          ? await client.createThreadReply(plan.threadId, input)
           : await client.createCommentReply(options.to, input);
-        return { ...projectComment(comment), threadId: plan.thread.id };
+        return { ...projectComment(comment), threadId: plan.threadId };
       }
     )));
 
@@ -534,9 +613,13 @@ export function createProgram(runtime?: CliRuntime, ui: Ui = createUi({ interact
   lessons.command("read")
     .description("Read a lesson and its slides as Markdown.")
     .argument("<lesson>", "Lesson ID", positiveInteger("<lesson>"))
-    .action(textAction(runtime, async (client, _command, lesson: number) =>
-      lessonToMarkdown(await client.fetchLesson(lesson))
-    ));
+    .action(textAction(runtime, async (client, _command, lesson: number) => {
+      const [{ lessonToMarkdown }, data] = await Promise.all([
+        import("./markdown.js"),
+        client.fetchLesson(lesson),
+      ]);
+      return lessonToMarkdown(data);
+    }));
   mutating(lessons.command("mark-read")
     .description("Mark matching lessons and slides as read.")
     .argument("<unit>", "Unit ID or code", unitIdentifier)
@@ -555,11 +638,16 @@ export function createProgram(runtime?: CliRuntime, ui: Ui = createUi({ interact
             : `Mark ALL lessons as read in unit ${unit}.`,
         };
       },
-      async (command, _plan, unit: string, queries: string[]) =>
-        readLessons(await runtime.createClient(), unit, queries, {
+      async (command, _plan, unit: string, queries: string[]) => {
+        const client = await runtime.createClient();
+        await client.invalidateCache(["lessons", "lesson"]);
+        const results = await readLessons(client, unit, queries, {
           all: Boolean(command.opts().all),
           delaySeconds: command.opts().delay,
-        })
+        });
+        await client.invalidateCache(["lessons", "lesson"]);
+        return results;
+      }
     )));
 
   const grades = program.command("grades").description("List your own grades.");
@@ -589,9 +677,13 @@ export function createProgram(runtime?: CliRuntime, ui: Ui = createUi({ interact
   slides.command("read")
     .description("Read one slide as Markdown.")
     .argument("<slide>", "Slide ID", positiveInteger("<slide>"))
-    .action(textAction(runtime, async (client, _command, slide: number) =>
-      slideToMarkdown(await client.fetchSlide(slide))
-    ));
+    .action(textAction(runtime, async (client, _command, slide: number) => {
+      const [{ slideToMarkdown }, data] = await Promise.all([
+        import("./markdown.js"),
+        client.fetchSlide(slide),
+      ]);
+      return slideToMarkdown(data);
+    }));
   mutating(slides.command("submit")
     .description("Save one answer or submit all saved answers for a slide.")
     .argument("<slide>", "Slide ID", positiveInteger("<slide>"))
@@ -635,35 +727,73 @@ export function createProgram(runtime?: CliRuntime, ui: Ui = createUi({ interact
   files.command("list")
     .description("List Ed-hosted downloadable files in one lesson or thread.")
     .argument("<target>", FILE_TARGET_HELP, parseFileTarget)
-    .action(outputAction(runtime, async (client, _command, target: FileTarget) =>
-      target.kind === "lesson"
-        ? listLessonFiles(await client.fetchLesson(target.id))
-        : listThreadFiles(await resolveThread(client, target.reference))
-    ));
+    .action(async (target: FileTarget, _options: unknown, command: Command) => {
+      if (target.kind === "thread") {
+        parseThreadReference(target.reference);
+      }
+      const [client, filesModule] = await Promise.all([
+        runtime.createClient(),
+        import("./ed/files.js"),
+      ]);
+      const result = target.kind === "lesson"
+        ? filesModule.listLessonFiles(await client.fetchLesson(target.id))
+        : filesModule.listThreadFiles(await resolveThread(client, target.reference));
+      await writeValue(runtime, command, result);
+    });
   files.command("get")
     .description("Download Ed-hosted files from one lesson or thread.")
     .argument("<target>", FILE_TARGET_HELP, parseFileTarget)
     .option("--dest <directory>", "Destination directory", ".")
     .option("--slide <slide>", "Download only one slide file", positiveInteger("--slide"))
     .option("--force", "Replace existing files.")
-    .action(outputAction(runtime, async (client, command, target: FileTarget) => {
+    .action(async (target: FileTarget, _options: unknown, command: Command) => {
       const options = command.opts();
-      const download = (selected: Parameters<typeof downloadLessonFiles>[1]) =>
-        downloadLessonFiles(client, selected, {
-          destination: options.dest,
-          force: options.force,
-        });
-
+      // Fail fast on invalid flag combinations and bad destination paths before auth/network calls.
       if (target.kind === "thread") {
         if (options.slide !== undefined) {
           throw new CliError("usage", "--slide only applies to lesson targets.");
         }
+        parseThreadReference(target.reference);
+      }
+      await assertValidDestinationDirectory(options.dest);
+
+      const [client, filesModule, downloadModule] = await Promise.all([
+        runtime.createClient(),
+        import("./ed/files.js"),
+        import("./download.js"),
+      ]);
+
+      const download = async (selected: LessonFile[]) => {
+        const useSpinner = ui.interactive && runtime.isTTY && selected.length > 1;
+        const spin = useSpinner ? ui.spinner() : undefined;
+        spin?.start(`Downloading ${selected.length} files...`);
+        try {
+          const downloaded = await downloadModule.downloadLessonFiles(client, selected, {
+            destination: options.dest,
+            force: options.force,
+            onProgress: spin
+              ? (done, total, filename) => spin.message(`Downloaded ${done}/${total} (${filename})`)
+              : undefined,
+          });
+          spin?.stop(`Downloaded ${downloaded.length} files`);
+          return downloaded;
+        } catch (error) {
+          spin?.error("File download failed.");
+          throw error;
+        }
+      };
+
+      if (target.kind === "thread") {
         const thread = await resolveThread(client, target.reference);
-        return { threadId: thread.id, downloads: await download(listThreadFiles(thread)) };
+        await writeValue(runtime, command, {
+          threadId: thread.id,
+          downloads: await download(filesModule.listThreadFiles(thread)),
+        });
+        return;
       }
 
       const lessonId = target.id;
-      const available = listLessonFiles(await client.fetchLesson(lessonId));
+      const available = filesModule.listLessonFiles(await client.fetchLesson(lessonId));
       const selected = options.slide === undefined
         ? available
         : available.filter((file) => file.slideId === options.slide);
@@ -673,8 +803,8 @@ export function createProgram(runtime?: CliRuntime, ui: Ui = createUi({ interact
           `No downloadable file was found for slide ${options.slide} in lesson ${lessonId}.`
         );
       }
-      return { lessonId, downloads: await download(selected) };
-    }));
+      await writeValue(runtime, command, { lessonId, downloads: await download(selected) });
+    });
 
   program.command("activity")
     .description("List current-user activity.")
@@ -695,6 +825,7 @@ export function createProgram(runtime?: CliRuntime, ui: Ui = createUi({ interact
     .description("Report or install the latest edstem-cli release.")
     .option("--check", "Only report the latest release.")
     .action(async (_options: unknown, command: Command) => {
+      const { applyUpdate, checkForUpdate } = await import("./update.js");
       // The plan summary needs the registry result, so fetch it once and close over it.
       const info = await checkForUpdate(runtime.fetch);
       if (command.opts().check || !info.updateAvailable) {
@@ -721,6 +852,7 @@ export function createProgram(runtime?: CliRuntime, ui: Ui = createUi({ interact
     .command("generate")
     .description("Regenerate SKILL.md from command metadata.")
     .action(async (_options: unknown, command: Command) => {
+      const { writeGeneratedSkill } = await import("./skills.js");
       writeGeneratedSkill(program);
       await writeValue(runtime, command, { generated: "SKILL.md" });
     });
@@ -735,6 +867,32 @@ export function createProgram(runtime?: CliRuntime, ui: Ui = createUi({ interact
     "edstem threads send UNIT --title \"Week 3 question\"  # asks for the body in $EDITOR",
   ]);
   return program as Command;
+}
+
+function assertThreadFilterCombination(options: { answered?: boolean; unanswered?: boolean }): void {
+  if (options.answered && options.unanswered) {
+    throw new CliError("usage", "Use only one of --answered or --unanswered.");
+  }
+}
+
+async function assertValidDestinationDirectory(destination: unknown): Promise<void> {
+  if (typeof destination !== "string" || !destination.trim()) {
+    throw new CliError("usage", "--dest must be a non-empty directory path.");
+  }
+  try {
+    const info = await stat(destination);
+    if (!info.isDirectory()) {
+      throw new CliError("usage", `Destination path is not a directory: ${destination}.`);
+    }
+  } catch (error) {
+    if (error instanceof CliError) throw error;
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
+    throw error;
+  }
+}
+
+function isAuthError(error: unknown): boolean {
+  return (error instanceof CliError || error instanceof EdCliError) && error.code === "auth";
 }
 
 // Where a token comes from and where it goes, then the token itself, echoed as dots.
@@ -869,30 +1027,98 @@ export async function onboardToken(
   await saveToken(token, tokenFile, region);
 }
 
-function createDefaultRuntime(ui: Ui): CliRuntime {
+export function hasSinceLastFlag(argv: readonly string[]): boolean {
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i]!;
+    if (arg === "--") break;
+    if (arg === "--since") {
+      if (argv[i + 1]?.trim().toLowerCase() === "last") return true;
+      i += 1;
+      continue;
+    }
+    if (arg.startsWith("--since=") && arg.slice("--since=".length).trim().toLowerCase() === "last") {
+      return true;
+    }
+  }
+  return false;
+}
+
+function createDefaultRuntime(ui: Ui, argv = process.argv): CliRuntime {
   const tokenFile = defaultTokenFile();
   let client: Promise<EdClient> | undefined;
+  let loadedTokenPromise: Promise<LoadedToken> | undefined;
+  const openTokenPageLazy = async (region: EdRegion): Promise<void> => {
+    const { openTokenPage } = await import("./browser.js");
+    return openTokenPage(region);
+  };
   const createClientForToken = async (token: string, region: EdRegion): Promise<EdClient> =>
     // Probes are one-shot checks: no retry backoff, and a hung region must not stall login.
     new EdClient({ apiBaseUrl: (await loadConfig(undefined, region)).apiBaseUrl, maxRetries: 0, timeoutMs: 10_000, token });
+  const loadCredentials = (): Promise<LoadedToken> => {
+    loadedTokenPromise ??= loadTokenWithSource({ tokenFile }).catch(async (error: unknown) => {
+      if (!ui.interactive || !isAuthError(error)) {
+        loadedTokenPromise = undefined;
+        throw error;
+      }
+      await onboardToken(ui, tokenFile, createClientForToken, openTokenPageLazy);
+      return loadTokenWithSource({ tokenFile });
+    });
+    return loadedTokenPromise;
+  };
+  const freshFlag = argv.includes("--fresh");
+  const disableDiskCache = process.env.EDSTEM_NO_CACHE === "1";
+  const isSinceLast = hasSinceLastFlag(argv);
+  const bypassThreadReads = argv.includes("export") || isSinceLast;
+
   return {
     createClient: () => {
       client ??= (async () => {
         // A person with no token is walked through getting one; a pipe or an agent gets the auth error.
-        const { token, region } = await loadTokenWithSource({ tokenFile }).catch(async (error: unknown) => {
-          if (!ui.interactive || !(error instanceof CliError) || error.code !== "auth") throw error;
-          await onboardToken(ui, tokenFile, createClientForToken, openTokenPage);
-          return loadTokenWithSource({ tokenFile });
-        });
+        const { token, region } = await loadCredentials();
         const config = await loadConfig(undefined, region);
+        const [
+          { defaultUserCacheFile, readDiskUserCache, writeDiskUserCache },
+          { createFlatFileReadCache },
+        ] = await Promise.all([
+          import("./user-cache.js"),
+          import("./read-cache.js"),
+        ]);
+        const cacheFile = defaultUserCacheFile(tokenFile);
+        // --fresh bypasses cached reads while still refreshing disk entries on write.
+        // EDSTEM_NO_CACHE=1 disables disk reads and cache fills, but keeps write invalidation active
+        // so opt-out mutations still clear previously cached disk entries.
+        const initialUser = (freshFlag || disableDiskCache)
+          ? undefined
+          : await readDiskUserCache(cacheFile, config.apiBaseUrl, token);
+        const onUserFetched = disableDiskCache
+          ? undefined
+          : (data: UserWithCourses) => writeDiskUserCache(cacheFile, config.apiBaseUrl, token, data);
+        const readCache = createFlatFileReadCache(config.apiBaseUrl, token, {
+          bypassReadKinds: bypassThreadReads ? ["threads", "thread"] : undefined,
+          readOnlyBypass: freshFlag || disableDiskCache,
+          writeDisabled: disableDiskCache,
+        });
+
         return new EdClient({
           apiBaseUrl: config.apiBaseUrl,
+          initialUser,
           maxRetries: config.maxRetries,
+          onUserFetched,
+          readCache,
+          readCacheTtls: {
+            attempts: 5 * 60 * 1000,
+            lesson: 5 * 60 * 1000,
+            lessons: 5 * 60 * 1000,
+            marking: 5 * 60 * 1000,
+            thread: 2 * 60 * 1000,
+            threads: 2 * 60 * 1000,
+            user: 5 * 60 * 1000,
+          },
           retryBaseDelayMs: config.retryBaseDelayMs,
           token,
           // --verbose is the flag you reach for when a command feels slow, so it
           // reports the requests and their timings. Never the token: it is a header.
-          trace: process.argv.includes("--verbose")
+          trace: argv.includes("--verbose")
             ? (entry) => process.stderr.write(`${entry.method} ${entry.url} ${entry.status} ${entry.ms}ms\n`)
             : undefined,
         });
@@ -900,7 +1126,8 @@ function createDefaultRuntime(ui: Ui): CliRuntime {
       return client;
     },
     createClientForToken,
-    openTokenPage,
+    loadedToken: loadCredentials,
+    openTokenPage: openTokenPageLazy,
     defaultFetchCount: async () => (await loadConfig()).fetchCount,
     interactive: Boolean(process.stdin.isTTY),
     isTTY: Boolean(process.stdout.isTTY),
@@ -1104,13 +1331,13 @@ async function threadListOptions(
   started = new Date()
 ): Promise<ThreadListOptions> {
   const options = command.opts();
-  if (options.answered && options.unanswered) {
-    throw new CliError("usage", "Use only one of --answered or --unanswered.");
-  }
+  assertThreadFilterCombination(options);
   const courseId = await resolveCourseId(client, unit);
-  const since = options.since === "last"
-    ? await readThreadCursor(courseId, started, runtime.stateFile ?? defaultStateFile())
-    : options.since;
+  let since = options.since;
+  if (since === "last") {
+    const { defaultStateFile, readThreadCursor } = await import("./state.js");
+    since = await readThreadCursor(courseId, started, runtime.stateFile ?? defaultStateFile());
+  }
   return {
     answered: options.answered ? true : options.unanswered ? false : undefined,
     category: options.category,
@@ -1189,7 +1416,12 @@ function collectPositiveInteger(name: string): (value: string, previous: number[
 }
 
 export async function run(argv = process.argv, runtime?: CliRuntime): Promise<number> {
-  const args = insertDefaultVerb(argv.slice(2), NOUNS);
+  const rawArgs = argv.slice(2);
+  if (rawArgs.length === 1 && (rawArgs[0] === "--version" || rawArgs[0] === "-V")) {
+    process.stdout.write(`${VERSION}\n`);
+    return 0;
+  }
+  const args = insertDefaultVerb(rawArgs, NOUNS);
   const interactive = runtime?.interactive ?? Boolean(process.stdin.isTTY);
   const isTTY = runtime?.isTTY ?? Boolean(process.stdout.isTTY);
   // One rule for who is on the other end: a person at a terminal reading a table gets
@@ -1201,15 +1433,17 @@ export async function run(argv = process.argv, runtime?: CliRuntime): Promise<nu
     format: formatFromArgv(args, isTTY),
   }) === "human";
   const ui = createUi({ input: process.stdin, output: process.stderr, interactive: human });
-  const selectedRuntime = runtime ?? createDefaultRuntime(ui);
-  let program = createProgram(selectedRuntime, ui);
+  const selectedRuntime = runtime ?? createDefaultRuntime(ui, argv);
+  let program: Command | undefined;
   try {
     await parseWithPrompts(() => (program = createProgram(selectedRuntime, ui)), args, { ui, fillers: { unit: pickUnit(selectedRuntime, ui) } });
     return 0;
   } catch (error) {
     if (isInformationalExit(error)) return 0;
     const normalized = normalizeEdError(error);
-    const format = safeErrorFormat(program, selectedRuntime.isTTY);
+    const format = program
+      ? safeErrorFormat(program, selectedRuntime.isTTY)
+      : formatFromArgv(args, selectedRuntime.isTTY);
     const reported = reportError(normalized, format);
     selectedRuntime.writeStderr(reported.text);
     return reported.exitCode;
