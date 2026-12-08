@@ -1,4 +1,4 @@
-import type { Database } from "bun:sqlite";
+import type { Database, Statement } from "bun:sqlite";
 
 import type { OAuthClientInformationFull } from "@modelcontextprotocol/sdk/shared/auth.js";
 
@@ -80,58 +80,70 @@ type ClientRow = {
 
 export class SqlOAuthStore {
   private readonly db: Database;
+  private readonly stmtGetAccessToken: Statement<AccessTokenRow, [string]>;
+  private readonly stmtDeleteAccessToken: Statement;
+  private readonly stmtGetAuthCode: Statement<AuthorizationCodeRow, [string]>;
+  private readonly stmtDeleteAuthCode: Statement;
+  private readonly stmtGetClient: Statement<ClientRow, [string]>;
+  private readonly stmtGetRefreshToken: Statement<RefreshTokenRow, [string]>;
+  private readonly stmtDeleteRefreshToken: Statement;
+  private readonly stmtPruneAccess: Statement;
+  private readonly stmtPruneRefresh: Statement;
+  private readonly stmtPruneCodes: Statement;
 
   constructor(db: Database) {
     this.db = db;
+    this.stmtGetAccessToken = db.query(
+      `SELECT client_id, display_name, expires_at, issued_at, refresh_token,
+              resource, scopes, user_id, username
+       FROM oauth_access_tokens
+       WHERE token = ?`
+    );
+    this.stmtDeleteAccessToken = db.query("DELETE FROM oauth_access_tokens WHERE token = ?");
+    this.stmtGetAuthCode = db.query(
+      `SELECT client_id, code_challenge, display_name, expires_at, issued_at,
+              redirect_uri, resource, scopes, user_id, username
+       FROM oauth_authorization_codes
+       WHERE code = ?`
+    );
+    this.stmtDeleteAuthCode = db.query("DELETE FROM oauth_authorization_codes WHERE code = ?");
+    this.stmtGetClient = db.query("SELECT client_data FROM oauth_clients WHERE client_id = ?");
+    this.stmtGetRefreshToken = db.query(
+      `SELECT client_id, display_name, expires_at, issued_at, resource, scopes,
+              user_id, username
+       FROM oauth_refresh_tokens
+       WHERE token = ?`
+    );
+    this.stmtDeleteRefreshToken = db.query("DELETE FROM oauth_refresh_tokens WHERE token = ?");
+    this.stmtPruneAccess = db.query("DELETE FROM oauth_access_tokens WHERE expires_at <= ?");
+    this.stmtPruneRefresh = db.query("DELETE FROM oauth_refresh_tokens WHERE expires_at <= ?");
+    this.stmtPruneCodes = db.query("DELETE FROM oauth_authorization_codes WHERE expires_at <= ?");
   }
 
   deleteAccessToken(token: string): void {
-    this.db.query("DELETE FROM oauth_access_tokens WHERE token = ?").run(token);
+    this.stmtDeleteAccessToken.run(token);
   }
 
   deleteAuthorizationCode(code: string): void {
-    this.db.query("DELETE FROM oauth_authorization_codes WHERE code = ?").run(code);
+    this.stmtDeleteAuthCode.run(code);
   }
 
   deleteRefreshToken(token: string): void {
-    this.db.query("DELETE FROM oauth_refresh_tokens WHERE token = ?").run(token);
+    this.stmtDeleteRefreshToken.run(token);
   }
 
   getAccessToken(token: string): AccessTokenRecord | undefined {
-    const row = this.db
-      .query(
-        `
-          SELECT client_id, display_name, expires_at, issued_at, refresh_token,
-                 resource, scopes, user_id, username
-          FROM oauth_access_tokens
-          WHERE token = ?
-        `
-      )
-      .get(token) as AccessTokenRow | undefined;
-
+    const row = this.stmtGetAccessToken.get(token);
     return row ? mapAccessToken(row) : undefined;
   }
 
   getAuthorizationCode(code: string): AuthorizationCodeRecord | undefined {
-    const row = this.db
-      .query(
-        `
-          SELECT client_id, code_challenge, display_name, expires_at, issued_at,
-                 redirect_uri, resource, scopes, user_id, username
-          FROM oauth_authorization_codes
-          WHERE code = ?
-        `
-      )
-      .get(code) as AuthorizationCodeRow | undefined;
-
+    const row = this.stmtGetAuthCode.get(code);
     return row ? mapAuthorizationCode(row) : undefined;
   }
 
   getClient(clientId: string): OAuthClientInformationFull | undefined {
-    const row = this.db
-      .query("SELECT client_data FROM oauth_clients WHERE client_id = ?")
-      .get(clientId) as ClientRow | undefined;
-
+    const row = this.stmtGetClient.get(clientId);
     if (!row) {
       return undefined;
     }
@@ -140,17 +152,7 @@ export class SqlOAuthStore {
   }
 
   getRefreshToken(token: string): RefreshTokenRecord | undefined {
-    const row = this.db
-      .query(
-        `
-          SELECT client_id, display_name, expires_at, issued_at, resource, scopes,
-                 user_id, username
-          FROM oauth_refresh_tokens
-          WHERE token = ?
-        `
-      )
-      .get(token) as RefreshTokenRow | undefined;
-
+    const row = this.stmtGetRefreshToken.get(token);
     return row ? mapRefreshToken(row) : undefined;
   }
 
@@ -160,15 +162,9 @@ export class SqlOAuthStore {
     refreshTokensDeleted: number;
     totalDeleted: number;
   } {
-    const accessTokensDeleted = runDelete(
-      this.db.query("DELETE FROM oauth_access_tokens WHERE expires_at <= ?").run(now)
-    );
-    const refreshTokensDeleted = runDelete(
-      this.db.query("DELETE FROM oauth_refresh_tokens WHERE expires_at <= ?").run(now)
-    );
-    const authorizationCodesDeleted = runDelete(
-      this.db.query("DELETE FROM oauth_authorization_codes WHERE expires_at <= ?").run(now)
-    );
+    const accessTokensDeleted = runDelete(this.stmtPruneAccess.run(now));
+    const refreshTokensDeleted = runDelete(this.stmtPruneRefresh.run(now));
+    const authorizationCodesDeleted = runDelete(this.stmtPruneCodes.run(now));
 
     return {
       accessTokensDeleted,

@@ -1,4 +1,6 @@
-import { randomBytes, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { promisify } from "node:util";
+import { brotliCompress as brotliCompressCb, constants as zlibConstants, gzip as gzipCb } from "node:zlib";
 import { messagePage } from "@bunizao/cli-kit/consent";
 
 import {
@@ -87,17 +89,63 @@ type RequestContext = {
   requestId: string;
 };
 
+interface StaticJsonAsset {
+  body: string;
+  etag: string;
+}
+
+function buildStaticJsonAsset(payload: unknown): StaticJsonAsset {
+  const body = JSON.stringify(payload);
+  // Use a single weak ETag upfront so compressed 200, uncompressed 200, and 304 always emit identical ETags.
+  const etag = `W/"${createHash("sha256").update(body).digest("base64url").slice(0, 16)}"`;
+  return { body, etag };
+}
+
+function serveStaticJsonAsset(request: Request, asset: StaticJsonAsset): Response {
+  const headers = corsHeaders({
+    "Cache-Control": "public, max-age=300",
+    "Content-Type": "application/json",
+    ETag: asset.etag,
+    Vary: "Accept-Encoding",
+  });
+  const ifNoneMatch = request.headers.get("if-none-match");
+  if (ifNoneMatch && matchesWeakEtag(ifNoneMatch, asset.etag)) {
+    return new Response(null, { headers, status: 304 });
+  }
+  return new Response(asset.body, { headers, status: 200 });
+}
+
+function matchesWeakEtag(ifNoneMatch: string, etag: string): boolean {
+  const stripWeak = (tag: string): string => tag.trim().replace(/^[wW]\//, "");
+  const target = stripWeak(etag);
+  return ifNoneMatch.split(",").some((candidate) => {
+    const trimmed = candidate.trim();
+    return trimmed === "*" || stripWeak(trimmed) === target;
+  });
+}
+
 export function createApp(runtime: Runtime): BunApp {
   const authMetadataPath = "/.well-known/oauth-authorization-server";
   const protectedResourceMetadataPath = new URL(
     getOAuthProtectedResourceMetadataUrl(runtime.config.oauth.mcpServerUrl)
   ).pathname;
   const rateLimiter = createRateLimiter();
-  const oauthMetadata = runtime.config.oauth.enabled
-    ? createOAuthMetadata({
-        issuerUrl: runtime.config.oauth.issuerUrl,
-        provider: runtime.oauthProvider as unknown as OAuthServerProvider,
-        scopesSupported: runtime.config.oauth.supportedScopes
+  const authMetadataAsset = runtime.config.oauth.enabled
+    ? buildStaticJsonAsset(
+        createOAuthMetadata({
+          issuerUrl: runtime.config.oauth.issuerUrl,
+          provider: runtime.oauthProvider as unknown as OAuthServerProvider,
+          scopesSupported: runtime.config.oauth.supportedScopes
+        })
+      )
+    : null;
+  const protectedResourceAsset = runtime.config.oauth.enabled
+    ? buildStaticJsonAsset({
+        authorization_servers: [runtime.config.oauth.issuerUrl.href],
+        bearer_methods_supported: ["header"],
+        resource: runtime.config.oauth.mcpServerUrl.href,
+        resource_name: "EdStem MCP",
+        scopes_supported: runtime.config.oauth.supportedScopes
       })
     : null;
   const mcpHandler = createMcpHandler(() => createRemoteMcpServer(runtime), {
@@ -115,36 +163,64 @@ export function createApp(runtime: Runtime): BunApp {
       };
       let response: Response;
 
-      try {
-        response = await routeRequest(
-          runtime,
-          request,
-          rateLimiter,
-          context,
-          authMetadataPath,
-          protectedResourceMetadataPath,
-          oauthMetadata,
-          mcpHandler
-        );
-      } catch (error) {
-        runtime.logger.error(
-          {
-            clientIp,
-            error: serializeError(error),
-            method: request.method,
-            requestId,
-            url: request.url
-          },
-          "request failed"
-        );
-        response = createJsonResponse(
-          {
-            error: {
-              message: error instanceof Error ? error.message : String(error)
-            }
-          },
-          500
-        );
+      const url = new URL(request.url);
+      const negotiated = negotiateEncoding(request.headers.get("accept-encoding"));
+
+      if (request.method !== "OPTIONS" && negotiated.encoding === "not_acceptable") {
+        // Negotiate Accept-Encoding BEFORE dispatching handlers so unacceptable requests
+        // never consume OAuth refresh tokens / auth codes, never bypass negotiation via 304,
+        // and still emit route CORS headers on /mcp and OAuth endpoints.
+        const includeCors =
+          isCorsPath(url.pathname, runtime, protectedResourceMetadataPath) ||
+          url.pathname === runtime.config.mcpPath;
+        const headers = includeCors
+          ? corsHeaders({
+              "Content-Type": "text/plain; charset=utf-8",
+              Vary: "Accept-Encoding",
+            })
+          : new Headers({
+              "Content-Type": "text/plain; charset=utf-8",
+              Vary: "Accept-Encoding",
+            });
+        response = new Response(request.method === "HEAD" ? null : "Not Acceptable", {
+          headers,
+          status: 406,
+        });
+      } else {
+        try {
+          response = await routeRequest(
+            runtime,
+            request,
+            rateLimiter,
+            context,
+            authMetadataPath,
+            protectedResourceMetadataPath,
+            authMetadataAsset,
+            protectedResourceAsset,
+            mcpHandler
+          );
+        } catch (error) {
+          runtime.logger.error(
+            {
+              clientIp,
+              error: serializeError(error),
+              method: request.method,
+              requestId,
+              url: request.url
+            },
+            "request failed"
+          );
+          response = createJsonResponse(
+            {
+              error: {
+                message: error instanceof Error ? error.message : String(error)
+              }
+            },
+            500
+          );
+        }
+
+        response = await compressResponse(request, response, negotiated);
       }
 
       response.headers.set("X-Request-Id", requestId);
@@ -172,13 +248,14 @@ async function routeRequest(
   context: RequestContext,
   authMetadataPath: string,
   protectedResourceMetadataPath: string,
-  oauthMetadata: Record<string, unknown> | null,
+  authMetadataAsset: StaticJsonAsset | null,
+  protectedResourceAsset: StaticJsonAsset | null,
   mcpHandler: McpHttpHandler
 ): Promise<Response> {
   const url = new URL(request.url);
   const pathname = url.pathname;
 
-  if (request.method === "OPTIONS" && isCorsPath(pathname, runtime)) {
+  if (request.method === "OPTIONS" && isCorsPath(pathname, runtime, protectedResourceMetadataPath)) {
     return createCorsPreflightResponse();
   }
 
@@ -195,26 +272,17 @@ async function routeRequest(
   }
 
   if (runtime.config.oauth.enabled) {
-    if (pathname === authMetadataPath && request.method === "GET" && oauthMetadata) {
-      return createJsonResponse(oauthMetadata, 200, corsHeaders());
+    if (pathname === authMetadataPath && request.method === "GET" && authMetadataAsset) {
+      return serveStaticJsonAsset(request, authMetadataAsset);
     }
 
     if (
       (pathname === protectedResourceMetadataPath ||
         pathname === ROOT_PROTECTED_RESOURCE_METADATA_PATH) &&
-      request.method === "GET"
+      request.method === "GET" &&
+      protectedResourceAsset
     ) {
-      return createJsonResponse(
-        {
-          authorization_servers: [runtime.config.oauth.issuerUrl.href],
-          bearer_methods_supported: ["header"],
-          resource: runtime.config.oauth.mcpServerUrl.href,
-          resource_name: "EdStem MCP",
-          scopes_supported: runtime.config.oauth.supportedScopes
-        },
-        200,
-        corsHeaders()
-      );
+      return serveStaticJsonAsset(request, protectedResourceAsset);
     }
 
     if (pathname === "/register") {
@@ -1255,7 +1323,7 @@ function redirectResponse(location: string, headers?: Headers): Response {
 
 function createCorsPreflightResponse(): Response {
   return new Response(null, {
-    headers: corsHeaders(),
+    headers: corsHeaders({ "Access-Control-Max-Age": "86400" }),
     status: 204
   });
 }
@@ -1344,12 +1412,29 @@ type RateLimiter = {
   inspect(key: string, config: RateLimitConfig): RateLimitState;
 };
 
+const RATE_LIMIT_SWEEP_THRESHOLD = 2048;
+
 function createRateLimiter(): RateLimiter {
-  const hits = new Map<string, number[]>();
+  const hits = new Map<string, { expiresAt: number; timestamps: number[] }>();
+
+  const sweepExpired = (now: number): void => {
+    for (const [k, entry] of hits) {
+      if (entry.expiresAt <= now) {
+        hits.delete(k);
+      }
+    }
+  };
+
   const snapshot = (key: string, config: RateLimitConfig, now: number): RateLimitState => {
-    const current = hits.get(key) ?? [];
-    const active = current.filter((timestamp) => now - timestamp < config.windowMs);
-    hits.set(key, active);
+    const entry = hits.get(key);
+    const active = entry
+      ? entry.timestamps.filter((timestamp) => now - timestamp < config.windowMs)
+      : [];
+    if (active.length === 0) {
+      if (entry) hits.delete(key);
+    } else if (entry && active.length !== entry.timestamps.length) {
+      hits.set(key, { expiresAt: active[active.length - 1]! + config.windowMs, timestamps: active });
+    }
 
     const oldestTimestamp = active[0];
     const resetInMs = oldestTimestamp
@@ -1368,13 +1453,20 @@ function createRateLimiter(): RateLimiter {
   return {
     allow(key, config) {
       const now = Date.now();
+      if (hits.size > RATE_LIMIT_SWEEP_THRESHOLD) {
+        sweepExpired(now);
+      }
       const state = snapshot(key, config, now);
       if (state.hitCount >= config.limit) {
         return false;
       }
-      const next = hits.get(key) ?? [];
-      next.push(now);
-      hits.set(key, next);
+      const existing = hits.get(key);
+      if (existing) {
+        existing.timestamps.push(now);
+        existing.expiresAt = now + config.windowMs;
+      } else {
+        hits.set(key, { expiresAt: now + config.windowMs, timestamps: [now] });
+      }
       return true;
     },
     inspect(key, config) {
@@ -1392,19 +1484,19 @@ function withRetryAfterHeaders(
   return resolvedHeaders;
 }
 
-function isCorsPath(pathname: string, runtime: Runtime): boolean {
+function isCorsPath(pathname: string, runtime: Runtime, protectedResourceMetadataPath: string): boolean {
   if (!runtime.config.oauth.enabled) {
     return false;
   }
 
   return (
+    pathname === "/authorize" ||
     pathname === "/register" ||
     pathname === "/token" ||
     pathname === "/revoke" ||
     pathname === "/.well-known/oauth-authorization-server" ||
     pathname === ROOT_PROTECTED_RESOURCE_METADATA_PATH ||
-    pathname ===
-      new URL(getOAuthProtectedResourceMetadataUrl(runtime.config.oauth.mcpServerUrl)).pathname
+    pathname === protectedResourceMetadataPath
   );
 }
 
@@ -1413,6 +1505,175 @@ function requiredField(value: string | undefined, name: string): string {
     throw new InvalidRequestError(`${name} is required`);
   }
   return value;
+}
+
+const brotliCompressAsync = promisify(brotliCompressCb);
+const gzipAsync = promisify(gzipCb);
+const COMPRESS_MIN_BYTES = 1024;
+const COMPRESSIBLE_CONTENT_TYPE = /^(?:application\/json|text\/html|text\/plain|application\/javascript|text\/css|image\/svg\+xml)\b/i;
+
+function appendVaryAcceptEncoding(headers: Headers): void {
+  const existingVary = headers.get("Vary");
+  if (!existingVary) {
+    headers.set("Vary", "Accept-Encoding");
+  } else if (!/\bAccept-Encoding\b/i.test(existingVary)) {
+    headers.set("Vary", `${existingVary}, Accept-Encoding`);
+  }
+}
+
+type NegotiatedEncoding =
+  | { encoding: "br" | "gzip" | "identity"; identityAcceptable: boolean }
+  | { encoding: "not_acceptable"; identityAcceptable: false };
+
+/**
+ * RFC 9110 §12.5.3 Accept-Encoding negotiation: honors explicit `identity`
+ * preferences, `*` wildcards, `q=0` rejections, and `406 Not Acceptable`.
+ */
+function negotiateEncoding(acceptEncoding: string | null): NegotiatedEncoding {
+  if (!acceptEncoding || !acceptEncoding.trim()) {
+    return { encoding: "identity", identityAcceptable: true };
+  }
+  let brQ: number | undefined;
+  let gzipQ: number | undefined;
+  let identityQ: number | undefined;
+  let starQ: number | undefined;
+
+  for (const rawPart of acceptEncoding.split(",")) {
+    const part = rawPart.trim();
+    if (!part) continue;
+    const segments = part.split(";");
+    const coding = segments[0]!.trim().toLowerCase();
+    let q = 1;
+    let invalidQ = false;
+    for (let i = 1; i < segments.length; i += 1) {
+      const match = /^q\s*=\s*(.+)$/i.exec(segments[i]!.trim());
+      if (match) {
+        const parsed = Number(match[1]!.trim());
+        if (!Number.isFinite(parsed) || parsed < 0 || parsed > 1) {
+          invalidQ = true;
+        } else {
+          q = parsed;
+        }
+      }
+    }
+    if (invalidQ) continue;
+    if (coding === "br") brQ = q;
+    else if (coding === "gzip" || coding === "x-gzip") gzipQ = q;
+    else if (coding === "identity") identityQ = q;
+    else if (coding === "*") starQ = q;
+  }
+
+  const effBr = brQ ?? starQ ?? 0;
+  const effGzip = gzipQ ?? starQ ?? 0;
+  const effIdentity = identityQ ?? (starQ !== undefined ? starQ : 1);
+  const identityAcceptable = effIdentity > 0;
+  const bestCompressedQ = Math.max(effBr, effGzip);
+
+  if (bestCompressedQ <= 0 && !identityAcceptable) {
+    return { encoding: "not_acceptable", identityAcceptable: false };
+  }
+
+  // Honor explicit `identity` preference when strictly preferred over compressed codings.
+  if (identityQ !== undefined && identityQ > bestCompressedQ) {
+    return { encoding: "identity", identityAcceptable: true };
+  }
+  if (bestCompressedQ <= 0) {
+    return { encoding: "identity", identityAcceptable: true };
+  }
+  return {
+    encoding: effBr >= effGzip ? "br" : "gzip",
+    identityAcceptable,
+  };
+}
+
+async function compressResponse(
+  request: Request,
+  response: Response,
+  negotiated: NegotiatedEncoding = negotiateEncoding(request.headers.get("accept-encoding"))
+): Promise<Response> {
+  if (
+    request.method === "HEAD" ||
+    response.status < 200 ||
+    response.status === 204 ||
+    response.status === 205 ||
+    response.status === 304 ||
+    response.body === null ||
+    response.headers.has("content-encoding")
+  ) {
+    return response;
+  }
+  const contentType = response.headers.get("content-type") ?? "";
+  const isStatelessSse = request.method === "POST" && /^text\/event-stream\b/i.test(contentType);
+  if (!COMPRESSIBLE_CONTENT_TYPE.test(contentType) && !isStatelessSse) {
+    return response;
+  }
+
+  // Always advertise Vary: Accept-Encoding on compressible representations, even if sent uncompressed.
+  const baseHeaders = new Headers(response.headers);
+  appendVaryAcceptEncoding(baseHeaders);
+
+  if (negotiated.encoding === "not_acceptable") {
+    const errHeaders = new Headers({
+      "Content-Type": "text/plain; charset=utf-8",
+      Vary: "Accept-Encoding",
+    });
+    for (const [key, value] of baseHeaders.entries()) {
+      if (key.toLowerCase().startsWith("access-control-")) {
+        errHeaders.set(key, value);
+      }
+    }
+    return new Response("Not Acceptable", {
+      headers: errHeaders,
+      status: 406,
+    });
+  }
+  if (negotiated.encoding === "identity") {
+    return new Response(response.body, {
+      headers: baseHeaders,
+      status: response.status,
+      statusText: response.statusText,
+    });
+  }
+
+  const rawBytes = new Uint8Array(await response.arrayBuffer());
+  if (negotiated.identityAcceptable && rawBytes.byteLength <= COMPRESS_MIN_BYTES) {
+    return new Response(rawBytes, {
+      headers: baseHeaders,
+      status: response.status,
+      statusText: response.statusText,
+    });
+  }
+
+  const compressed = negotiated.encoding === "br"
+    ? await brotliCompressAsync(rawBytes, {
+        params: {
+          [zlibConstants.BROTLI_PARAM_QUALITY]: rawBytes.byteLength >= 65_536 ? 4 : 2,
+          [zlibConstants.BROTLI_PARAM_SIZE_HINT]: rawBytes.byteLength,
+        },
+      })
+    : await gzipAsync(rawBytes, { level: rawBytes.byteLength >= 65_536 ? 6 : 3 });
+
+  if (negotiated.identityAcceptable && compressed.byteLength >= rawBytes.byteLength) {
+    return new Response(rawBytes, {
+      headers: baseHeaders,
+      status: response.status,
+      statusText: response.statusText,
+    });
+  }
+
+  baseHeaders.set("Content-Encoding", negotiated.encoding);
+  baseHeaders.set("Content-Length", String(compressed.byteLength));
+  // RFC 9110 §8.8.3.3: weaken a strong ETag when transforming the representation with Content-Encoding.
+  const etag = baseHeaders.get("ETag");
+  if (etag && !etag.startsWith("W/") && !etag.startsWith("w/")) {
+    baseHeaders.set("ETag", `W/${etag}`);
+  }
+
+  return new Response(compressed, {
+    headers: baseHeaders,
+    status: response.status,
+    statusText: response.statusText,
+  });
 }
 
 function serializeError(error: unknown): Record<string, unknown> {
