@@ -76,7 +76,10 @@ export function projectLessonSummary(lesson: Lesson): JsonObject {
   return result;
 }
 
-export function projectLessonDetail(lesson: Lesson): JsonObject {
+export function projectLessonDetail(
+  lesson: Lesson,
+  options: { includeContent?: boolean } = {}
+): JsonObject {
   const result = projectLessonSummary(lesson);
   setNonEmpty(result, "outline", lesson.outline);
   setNonEmpty(result, "lockedAt", normalizeTimestamp(lesson.lockedAt));
@@ -84,7 +87,10 @@ export function projectLessonDetail(lesson: Lesson): JsonObject {
   setNonEmpty(result, "createdAt", normalizeTimestamp(lesson.createdAt));
   setNonEmpty(result, "updatedAt", normalizeTimestamp(lesson.updatedAt));
   if (lesson.slides.length > 0) {
-    result.slides = lesson.slides.map((slide) => projectSlide(slide, { omitParents: true }));
+    const omitContent = options.includeContent === false;
+    result.slides = lesson.slides.map((slide) =>
+      projectSlide(slide, { omitContent, omitParents: true })
+    );
   }
   return result;
 }
@@ -102,7 +108,7 @@ export function projectGrade(grade: Grade): JsonObject {
 // Lesson detail nests slides under their lesson, so it drops the redundant parent IDs.
 export function projectSlide(
   slide: LessonSlide,
-  options: { omitParents?: boolean } = {}
+  options: { omitContent?: boolean; omitParents?: boolean } = {}
 ): JsonObject {
   const result: JsonObject = { id: slide.id };
   if (!options.omitParents) {
@@ -113,7 +119,9 @@ export function projectSlide(
   setNonEmpty(result, "title", slide.title);
   setNonEmpty(result, "type", slide.type);
   setNonEmpty(result, "status", slide.status);
-  setNonEmpty(result, "content", slide.content);
+  if (!options.omitContent) {
+    setNonEmpty(result, "content", slide.content);
+  }
   setNonEmpty(result, "fileUrl", slide.fileUrl);
   setTrue(result, "hidden", slide.isHidden);
   return result;

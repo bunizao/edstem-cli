@@ -334,7 +334,7 @@ export function createProgram(runtime?: CliRuntime, ui: Ui = createUi({ interact
     const options = await threadListOptions(runtime, command, unit, client, started);
     let incomplete = false;
     const listed = await listThreads(client, { ...options, onIncomplete: () => { incomplete = true; } });
-    await writeValue(runtime, command, listed.map(projectThreadSummary));
+    await writeValue(runtime, command, listed.map((thread) => projectThreadSummary(thread)));
     if (command.opts().since !== "last") return;
     if (listed.length >= options.limit || incomplete) {
       runtime.writeStderr("Thread cursor unchanged: results reached --limit or the page cap; increase --limit to retrieve the remaining threads.\n");
@@ -356,7 +356,7 @@ export function createProgram(runtime?: CliRuntime, ui: Ui = createUi({ interact
     const result = (await listThreads(client, {
       ...await threadListOptions(runtime, command, unit, client),
       query: query.join(" "),
-    })).map(projectThreadSummary);
+    })).map((thread) => projectThreadSummary(thread));
     await writeValue(runtime, command, result);
   });
   withThreadFilters(threads.command("export")
@@ -602,23 +602,33 @@ export function createProgram(runtime?: CliRuntime, ui: Ui = createUi({ interact
         module: options.module,
         state: options.state,
         status: options.status,
-      })).map(projectLessonSummary);
+      })).map((lesson) => projectLessonSummary(lesson));
     }));
   lessons.command("show")
     .description("Show one lesson and its slides.")
     .argument("<lesson>", "Lesson ID", positiveInteger("<lesson>"))
-    .action(outputAction(runtime, async (client, _command, lesson: number) =>
-      projectLessonDetail(await client.fetchLesson(lesson))
+    .option("--no-content", "Omit slide bodies for compact slide-ID discovery.")
+    .action(outputAction(runtime, async (client, command, lesson: number) =>
+      projectLessonDetail(await client.fetchLesson(lesson), {
+        includeContent: command.opts().content !== false,
+      })
     ));
   lessons.command("read")
     .description("Read a lesson and its slides as Markdown.")
     .argument("<lesson>", "Lesson ID", positiveInteger("<lesson>"))
-    .action(textAction(runtime, async (client, _command, lesson: number) => {
-      const [{ lessonToMarkdown }, data] = await Promise.all([
-        import("./markdown.js"),
-        client.fetchLesson(lesson),
-      ]);
-      return lessonToMarkdown(data);
+    .option("--outline", "Print lesson outline and slide index without slide bodies.")
+    .option("--from-slide <index>", "First 1-based slide index to include.", positiveInteger("--from-slide"))
+    .option("--to-slide <index>", "Last 1-based slide index to include.", positiveInteger("--to-slide"))
+    .action(textAction(runtime, async (client, command, lesson: number) => {
+      const options = command.opts();
+      const { lessonToMarkdown, validateSlideRange } = await import("./markdown.js");
+      validateSlideRange({ fromSlide: options.fromSlide, toSlide: options.toSlide });
+      const data = await client.fetchLesson(lesson);
+      return lessonToMarkdown(data, {
+        fromSlide: options.fromSlide,
+        outline: Boolean(options.outline),
+        toSlide: options.toSlide,
+      });
     }));
   mutating(lessons.command("mark-read")
     .description("Mark matching lessons and slides as read.")

@@ -11,11 +11,13 @@ import { createEdMcpServer } from "./mcp/server.js";
 import { VERSION } from "./version.js";
 
 export function createStdioEdMcpServer(client: EdClient): McpServer {
+  const widgetsEnv = process.env.EDSTEM_WIDGETS?.trim();
+  const widgets: boolean | "auto" = widgetsEnv === "1" ? true : widgetsEnv === "0" ? false : "auto";
   return createEdMcpServer({
     canPost: () => process.env.EDSTEM_ALLOW_POSTING === "1",
     canWrite: () => true,
     getClient: () => client,
-    widgets: process.env.EDSTEM_WIDGETS !== "0",
+    widgets,
   });
 }
 

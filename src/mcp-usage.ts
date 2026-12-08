@@ -11,7 +11,7 @@ Authentication reads EDSTEM_TOKEN, then ~/.config/edstem-cli/token
 (run \`edstem auth login\` to save one).
 Saved credentials include the Ed region. For environment tokens, set
 EDSTEM_REGION=au, us, or eu (defaults to au).
-Set EDSTEM_WIDGETS=0 to drop the interactive show_* tools and answer in text only.
+Set EDSTEM_WIDGETS=1 to always expose interactive show_* tools, or 0 to disable them (default: auto-detect UI clients).
 
 MCP client configuration:
   {
