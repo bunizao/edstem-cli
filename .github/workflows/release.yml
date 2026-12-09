@@ -71,8 +71,28 @@ jobs:
       - name: Publish npm package
         if: steps.npm.outputs.published != 'true'
         run: npm publish --access public --provenance
-      - name: Publish GitHub release
+      - name: Resolve release notes file
+        id: notes
+        env:
+          RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+        run: |
+          version_tag="${RELEASE_TAG#v}"
+          notes_file=".github/release-notes/${version_tag}.md"
+          if [ -f "${notes_file}" ]; then
+            echo "has_manual_notes=true" >> "$GITHUB_OUTPUT"
+            echo "notes_file=${notes_file}" >> "$GITHUB_OUTPUT"
+          else
+            echo "has_manual_notes=false" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Publish GitHub release with manual notes
+        if: steps.notes.outputs.has_manual_notes == 'true'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
-          body_path: .github/release-notes/0.8.6.md
+          body_path: ${{ steps.notes.outputs.notes_file }}
+      - name: Publish GitHub release with generated notes
+        if: steps.notes.outputs.has_manual_notes != 'true'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+          generate_release_notes: true

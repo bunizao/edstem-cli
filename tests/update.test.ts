@@ -44,11 +44,11 @@ describe("update checks", () => {
   });
 
   it("returns a stable npm upgrade command", async () => {
-    const fetch: FetchLike = async () => new Response(JSON.stringify({ version: "0.9.0" }), { status: 200 });
+    const fetch: FetchLike = async () => new Response(JSON.stringify({ version: "9.9.9" }), { status: 200 });
 
     await expect(checkForUpdate(fetch)).resolves.toMatchObject({
       currentVersion: VERSION,
-      latestVersion: "0.9.0",
+      latestVersion: "9.9.9",
       updateAvailable: true,
       upgradeCommand: "npm install -g edstem-cli@latest",
     });
