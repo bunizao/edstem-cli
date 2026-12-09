@@ -859,6 +859,45 @@ describe("CLI", () => {
     expect(fetch).not.toHaveBeenCalled();
   });
 
+  it("checks the question's choices before saving a slide answer", async () => {
+    const questions = {
+      "/api/lessons/slides/12/questions": {
+        questions: [
+          { id: 15, index: 0, lesson_slide_id: 12, data: { type: "multiple-choice", content: "2+2?", answers: ["3", "4"] } },
+          { id: 16, index: 1, lesson_slide_id: 12, data: { type: "custom", content: "Pick", template: "<ed-question/>" } },
+        ],
+      },
+      "/api/lessons/slides/questions/15/responses": { correct: true, slide_completed: false },
+    };
+    const submit = (args: string[]) => {
+      const harness = makeRuntime(200, false, fixture("user_info"), {}, questions);
+      return run(["node", "edstem", "slides", "submit", "12", ...args, "--yes", "--json"], harness.runtime)
+        .then((code) => ({ code, ...harness }));
+    };
+    const methods = (fetch: ReturnType<typeof vi.fn<FetchLike>>) =>
+      fetch.mock.calls.map(([, init]) => init?.method ?? "GET");
+
+    const saved = await submit(["--question", "15", "--choice", "2"]);
+    expect(saved.code).toBe(0);
+    expect(methods(saved.fetch)).toEqual(["GET", "POST"]);
+    expect(saved.fetch.mock.calls.at(-1)?.[1]?.body).toBe("[1]");
+
+    const custom = await submit(["--question", "16", "--choice", "1"]);
+    expect(custom.code).toBe(2);
+    expect(methods(custom.fetch)).toEqual(["GET"]);
+    expect(JSON.parse(custom.stderr.join(""))).toMatchObject({
+      error: { code: "usage", message: expect.stringContaining("has no choices") },
+    });
+
+    const range = await submit(["--question", "15", "--choice", "3"]);
+    expect(range.code).toBe(2);
+    expect(methods(range.fetch)).toEqual(["GET"]);
+
+    const foreign = await submit(["--question", "99", "--choice", "1"]);
+    expect(foreign.code).toBe(2);
+    expect(methods(foreign.fetch)).toEqual(["GET"]);
+  });
+
   it("prints the thread plan and generated Ed XML without posting on a dry run", async () => {
     const { fetch, runtime, stderr } = makeRuntime();
     const write = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
