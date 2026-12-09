@@ -27,7 +27,7 @@ export const MCP_TOOL_CATALOG = [
   ],
   [
     "list_slide_questions",
-    "Quiz questions for one slide with one-based choice numbers. Use when the user wants to view or answer a quiz.",
+    "Quiz questions for one slide with one-based choice numbers. Use when the user wants to view or answer a quiz. A question with template and no answers is a custom question: show it, but it cannot be answered here.",
   ],
   [
     "list_slide_responses",
@@ -55,7 +55,7 @@ export const MCP_TOOL_CATALOG = [
   ],
   [
     "submit_slide_answer",
-    "Save one-based choices for one quiz question. Use only when the user has chosen the answer; call submit_slide after to finalise.",
+    "Save one-based choices for one quiz question. Use only when the user has chosen the answer; call submit_slide after to finalise. Only for questions with answers; never for custom (template) questions.",
   ],
   [
     "submit_slide",

@@ -722,6 +722,7 @@ export function createProgram(runtime?: CliRuntime, ui: Ui = createUi({ interact
         const options = command.opts();
         const client = await runtime.createClient();
         if (options.question !== undefined) {
+          await assertChoicesFit(client, slide, options.question, options.choice);
           return client.submitSlideAnswer(
             options.question,
             options.choice.map((choice: number) => choice - 1),
@@ -1160,6 +1161,34 @@ async function readStdinLine(): Promise<string> {
     if (newline >= 0) return buffered.slice(0, newline);
   }
   return buffered;
+}
+
+// Ed saves whatever index array it is sent, so a choice past the end, or any choice on a
+// question without choices (custom questions answer through template fields), would
+// store a response Ed may mark. Check against the slide's questions before writing.
+async function assertChoicesFit(
+  client: EdClient,
+  slideId: number,
+  questionId: number,
+  choices: number[]
+): Promise<void> {
+  const question = (await client.fetchSlideQuestions(slideId)).find((entry) => entry.id === questionId);
+  if (!question) {
+    throw new CliError("usage", `Question ${questionId} is not on slide ${slideId}.`);
+  }
+  if (question.answers.length === 0) {
+    throw new CliError(
+      "usage",
+      `Question ${questionId} (${question.type || "unknown type"}) has no choices; answer it in Ed.`
+    );
+  }
+  const outOfRange = choices.find((choice) => choice > question.answers.length);
+  if (outOfRange !== undefined) {
+    throw new CliError(
+      "usage",
+      `--choice ${outOfRange} is out of range; question ${questionId} has ${question.answers.length} choices.`
+    );
+  }
 }
 
 function outputAction<Arguments extends unknown[]>(
