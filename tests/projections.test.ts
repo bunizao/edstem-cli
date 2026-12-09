@@ -6,6 +6,7 @@ import { EdClient, type FetchLike } from "../src/ed/client.js";
 import {
   projectActivity,
   projectLessonDetail,
+  projectQuestion,
   projectSlide,
   projectThreadDetail,
   projectThreadSummary,
@@ -16,6 +17,23 @@ function fixture(name: string): unknown {
 }
 
 describe("agent projections", () => {
+  it("retains the full custom question template and fields", async () => {
+    const fetch = vi.fn<FetchLike>().mockResolvedValue(new Response(JSON.stringify({
+      questions: [{
+        id: 42, index: 0, lesson_slide_id: 9,
+        data: {
+          type: "custom", content: "Short title",
+          template: '<ed-question><ed-paragraph>Full prompt</ed-paragraph><ed-select name="field" options=\'["A","B"]\'/></ed-question>',
+        },
+      }],
+    }), { status: 200 }));
+    const [question] = await new EdClient({ fetch, token: "secret" }).fetchSlideQuestions(9);
+    const projected = projectQuestion(question!);
+    expect(projected).toMatchObject({
+      content: "Short title",
+      template: expect.stringContaining("Full prompt"),
+    });
+  });
   it("keeps thread lists compact", async () => {
     const fetch = vi.fn<FetchLike>().mockResolvedValue(
       new Response(JSON.stringify(fixture("course_threads")), { status: 200 })

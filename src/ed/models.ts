@@ -87,6 +87,8 @@ export interface LessonQuestion {
   index: number;
   type: string;
   content: string;
+  /** Full prompt and interactive fields of a custom Ed question. */
+  template?: string;
   explanation: string;
   answers: string[];
   solution: number[];

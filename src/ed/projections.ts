@@ -136,6 +136,7 @@ export function projectQuestion(question: LessonQuestion): JsonObject {
     content: question.content,
     answers: question.answers,
   };
+  setNonEmpty(result, "template", question.template);
   setNonEmpty(result, "explanation", question.explanation);
   setNonEmpty(result, "solution", question.solution);
   setTrue(result, "multipleSelection", question.multipleSelection);
