@@ -18,6 +18,14 @@ export const MCP_TOOL_CATALOG = [
     "The user's own grades on submittable lessons (final submission: status, grade, max, submittedAt). Use when the user asks what they got, whether work is marked, or what is unsubmitted. queries filter by lesson/module words; unreleased means staff have not published results.",
   ],
   [
+    "get_lessons",
+    "Batch of lesson outlines or Markdown. Use when reviewing up to 20 lessons without changing progress.",
+  ],
+  [
+    "get_slides",
+    "Batch of slide Markdown previews. Use when reading up to 20 selected slides without changing progress.",
+  ],
+  [
     "get_lesson",
     "One lesson and its slides. Use when you need slide IDs or structured slide data; pass includeContent=false for compact slide-ID discovery without slide bodies.",
   ],

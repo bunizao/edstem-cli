@@ -1,0 +1,31 @@
+import { describe, it, expect, vi } from "vitest";
+import { runOperation } from "@bunizao/cli-kit/operations";
+import { ED_OPERATIONS } from "../src/ed/catalog.js";
+import { EdClient } from "../src/ed/client.js";
+
+function setup(handler: (url: URL) => unknown) {
+  const fetch = vi.fn(async (url: URL | RequestInfo) => Response.json(handler(new URL(String(url)))));
+  const client = new EdClient({ fetch, token: "fixture" });
+  const run = (name: string, args: Record<string, unknown>) =>
+    runOperation(ED_OPERATIONS.find(op => op.name === name)!, client, args);
+  return { fetch, run };
+}
+
+describe("agent reads", () => {
+  it("limits scheduled work and encoded bytes even for multibyte previews", async () => {
+    const { run, fetch } = setup(() => ({ slide: { title: "課程".repeat(500) } }));
+    const result = await run("get_slides", { slideIds: Array.from({ length: 20 }, (_, i) => i+1), maxTokens: 512 });
+    expect(new TextEncoder().encode(JSON.stringify(result)).length).toBeLessThanOrEqual(512);
+    expect(fetch.mock.calls.length).toBeLessThan(20);
+    expect(result).toMatchObject({ items: [{ id: 1, truncated: true }], meta: { remainingIds: expect.arrayContaining([2, 20]) } });
+  });
+
+  it("deduplicates lessons and omits slide bodies in outlines without marking progress", async () => {
+    const { run, fetch } = setup(() => ({ lesson: { id: 1, title: "Week", slides: [{ id: 2, title: "First", content: "secret" }] } }));
+    const result = await run("get_lessons", { lessonIds: [1, 1] });
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(String(fetch.mock.calls[0]![0])).not.toContain("view=");
+    expect(JSON.stringify(result)).toContain("First");
+    expect(JSON.stringify(result)).not.toContain("secret");
+  });
+});

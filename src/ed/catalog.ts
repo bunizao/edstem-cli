@@ -3,6 +3,7 @@ import { z } from "zod";
 
 import { MCP_TOOL_CATALOG, type McpToolName } from "../mcp/catalog.js";
 import { lessonToMarkdown, slideToMarkdown, threadToMarkdown, validateSlideRange } from "../markdown.js";
+import { batchRead, preview } from "./batch.js";
 import { getThreads, summaryFields, threadResults, threadStats } from "./agent-threads.js";
 import type { EdClient } from "./client.js";
 import { markdownToEdDocument } from "./document.js";
@@ -46,8 +47,16 @@ export const COURSE_REFERENCE = z.union([
 const OUTPUT_BUDGET = z.number().int().min(512).max(1_000_000).optional().describe(
   "Maximum serialized JSON characters (UTF-16), including metadata. Enables metadata on lists."
 );
-const THREAD_LIST_SHAPE = {
+const BUDGET = {
   maxChars: OUTPUT_BUDGET,
+  maxTokens: z.number().int().min(512).max(1_000_000).optional().describe("Conservative token ceiling using UTF-8 bytes of the JSON result."),
+};
+const BATCH = {
+  ...BUDGET,
+  maxCharsPerItem: z.number().int().min(1).max(32000).default(4000).describe("Maximum characters per preview."),
+};
+const THREAD_LIST_SHAPE = {
+  ...BUDGET,
   hasStaffAnswer: z.boolean().optional().describe("Filter by Ed's staff answer flag. Unknown flags match neither value."),
   unread: z.boolean().optional().describe("True for unseen threads only."),
   fields: z.array(z.enum(summaryFields)).min(1).max(summaryFields.length).optional().describe("Only these summary fields. Include id for follow-up reads."),
@@ -147,6 +156,21 @@ export const ED_OPERATIONS: readonly EdOperation[] = [
   }), async (client, { courseId, queries }) => (await listGrades(client, courseId, queries)).map(projectGrade),
   ["courseId", "queries"]),
 
+  operation("get_lessons", "Read multiple lessons", "read", z.object({
+    ...BATCH,
+    lessonIds: z.array(LESSON_ID).min(1).max(20).describe("Lesson IDs in reading order."),
+    view: z.enum(["outline", "markdown"]).default("outline").describe("Outline or full lesson Markdown."),
+  }), async (client, input) => batchRead(input.lessonIds, input, async id =>
+    preview(id, lessonToMarkdown(await client.fetchLesson(id), { outline: input.view === "outline" }), input.maxCharsPerItem)
+  ), ["lessonIds"]),
+
+  operation("get_slides", "Read multiple slides", "read", z.object({
+    ...BATCH,
+    slideIds: z.array(SLIDE_ID).min(1).max(20).describe("Slide IDs in reading order."),
+  }), async (client, input) => batchRead(input.slideIds, input, async id =>
+    preview(id, slideToMarkdown(await client.fetchSlide(id)), input.maxCharsPerItem)
+  ), ["slideIds"]),
+
   operation("get_lesson", "Get lesson", "read", z.object({
     includeContent: z.boolean().optional().default(true).describe(
       "Include slide content (default true); set false for compact slide-ID discovery."
@@ -191,7 +215,7 @@ export const ED_OPERATIONS: readonly EdOperation[] = [
   operation("get_threads", "Read multiple threads", "read", z.object({
     threadIds: z.array(z.number().int().positive()).min(1).max(20).describe("Global thread IDs, duplicates read once in first-seen order."),
     view: z.enum(["markdown", "triage", "staff"]).default("markdown").describe("Markdown previews, triage summaries, or staff answers and comments only."),
-    maxChars: OUTPUT_BUDGET,
+    ...BUDGET,
     maxCharsPerThread: z.number().int().min(1).max(8000).default(1500).describe("Per Markdown preview, in UTF-16 units."),
   }), getThreads, ["threadIds"]),
 
