@@ -104,7 +104,9 @@ export async function threadResults(client: EdClient, options: ScanOptions & {
 }
 
 export async function threadStats(client: EdClient, options: Omit<ScanOptions, "limit"> & {
-  groupBy?: "category" | "type";
+  groupBy?: "category" | "type" | "day";
+  top?: number;
+  responseSample?: number;
   maxChars?: number;
   maxTokens?: number;
 }) {
@@ -121,13 +123,23 @@ export async function threadStats(client: EdClient, options: Omit<ScanOptions, "
     if (!thread.isSeen) counts.unread++;
     if (thread.isStaffAnswered) counts.staffAnswered++;
     if (options.groupBy) {
-      const key = thread[options.groupBy];
+      const date = Date.parse(thread.createdAt);
+      const key = options.groupBy === "day"
+        ? Number.isFinite(date) ? new Date(date).toISOString().slice(0, 10) : "unknown"
+        : thread[options.groupBy];
       groups.set(key, (groups.get(key) ?? 0) + 1);
     }
   }
+  const popular = options.top && scan.rows.map(({ thread }) => ({
+    id: thread.id, title: thread.title, replies: thread.metrics.replyCount, votes: thread.metrics.voteCount,
+  })).sort((a, b) => b.replies - a.replies || b.votes - a.votes).slice(0, options.top);
+  const response = options.responseSample && await firstReplies(client, scan.rows
+    .filter(({ thread }) => thread.type === "question").slice(0, options.responseSample).map(row => row.thread.id));
   const complete = scan.stopReason === "end";
   const result = {
     ...counts,
+    ...(popular && { popular }),
+    ...(response && { firstReply: response }),
     ...(options.groupBy && { groupBy: options.groupBy, groups: Object.fromEntries(groups) }),
     meta: { complete, stopReason: scan.stopReason, ...(!complete && { nextCursor: await scan.cursorAt(scan.offset) }) },
   };
@@ -135,6 +147,23 @@ export async function threadStats(client: EdClient, options: Omit<ScanOptions, "
     throw new EdInputError("Grouped totals exceed the output budget. Omit groupBy or increase the budget.");
   }
   return result;
+}
+
+async function firstReplies(client: EdClient, ids: number[]) {
+  const times: number[] = [];
+  const { errors } = await batchRead(ids, {}, async id => {
+    const thread = await client.fetchThread(id);
+    const start = Date.parse(thread.createdAt);
+    let first = Infinity;
+    for (const reply of [...thread.answers, ...thread.comments]) {
+      const at = Date.parse(reply.createdAt);
+      if (at >= start && reply.userId !== thread.userId) first = Math.min(first, at);
+    }
+    if (Number.isFinite(first)) times.push((first - start) / 1000);
+    return { id };
+  });
+  return { requested: ids.length, measured: times.length, failed: errors.length,
+    meanSeconds: times.length ? Math.round(times.reduce((a, b) => a + b, 0) / times.length) : null };
 }
 
 function staffMarkdown(thread: Thread): string {

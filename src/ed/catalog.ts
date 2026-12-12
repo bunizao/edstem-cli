@@ -211,7 +211,9 @@ export const ED_OPERATIONS: readonly EdOperation[] = [
     .omit({ fields: true, includeMeta: true, limit: true })
     .extend({
       query: z.string().trim().min(1).optional().describe("Same title and body match as search_threads."),
-      groupBy: z.enum(["category", "type"]).optional().describe("Include counts by category or thread type."),
+      groupBy: z.enum(["category", "type", "day"]).optional().describe("Count by category, type or UTC creation day."),
+      top: z.number().int().min(1).max(10).optional().describe("Most replied-to threads on this page."),
+      responseSample: z.number().int().min(1).max(20).optional().describe("Fetch up to this many questions to measure first reply times."),
     }), async (client, input) => threadStats(client, threadSince(input)), ["courseId"]),
 
   operation("get_threads", "Read multiple threads", "read", z.object({

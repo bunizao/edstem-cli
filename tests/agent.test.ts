@@ -53,4 +53,17 @@ describe("agent reads", () => {
     threads.splice(2, 1);
     await expect(run("list_threads", { ...args, cursor })).rejects.toThrow(/boundary/);
   });
+
+  it("measures only sampled external replies and groups by UTC day", async () => {
+    const row = { id: 3, user_id: 1, type: "question", created_at: "2026-01-02T01:00:00+09:00", reply_count: 2 };
+    const { run, fetch } = setup(url => url.pathname.endsWith("/threads") ? { threads: [row] } :
+      { thread: { ...row, answers: [
+        { user_id: 1, created_at: "2026-01-01T16:01:00Z" },
+        { user_id: 2, created_at: "2026-01-01T16:10:00Z" },
+      ] } });
+    expect(await run("get_thread_stats", { courseId: 1, groupBy: "day", top: 1, responseSample: 1 }))
+      .toMatchObject({ groups: { "2026-01-01": 1 }, popular: [{ id: 3, replies: 2 }],
+        firstReply: { requested: 1, measured: 1, meanSeconds: 600 } });
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
 });
