@@ -166,6 +166,44 @@ async function firstReplies(client: EdClient, ids: number[]) {
     meanSeconds: times.length ? Math.round(times.reduce((a, b) => a + b, 0) / times.length) : null };
 }
 
+export interface ReplyOptions {
+  include?: ("post" | "answers" | "comments" | "staffAnswers" | "endorsedAnswers")[];
+  prefer?: "staff" | "endorsed";
+  maxAnswers?: number;
+  maxComments?: number;
+}
+
+export function selectedMarkdown(thread: Thread, options: ReplyOptions) {
+  const { include, prefer, maxAnswers, maxComments } = options;
+  if (!include && !prefer && maxAnswers === undefined && maxComments === undefined) {
+    return { text: threadToMarkdown(thread), omitted: false };
+  }
+  const parts = new Set<string>(include ?? ["post", "answers", "comments"]);
+  const answers = thread.answers.filter(answer => parts.has("answers")
+    || (parts.has("staffAnswers") && isStaff(answer.author))
+    || (parts.has("endorsedAnswers") && answer.isEndorsed));
+  if (prefer) {
+    const priority = (answer: Comment) => Number(prefer === "staff" ? isStaff(answer.author) : answer.isEndorsed);
+    answers.sort((a, b) => priority(b) - priority(a));
+  }
+  let left = maxComments ?? Infinity;
+  let omitted = answers.length > (maxAnswers ?? Infinity);
+  const select = (comments: Comment[]): Comment[] => {
+    if (!parts.has("comments")) return [];
+    const result: Comment[] = [];
+    for (const comment of comments) {
+      if (!left) { omitted = true; break; }
+      left--;
+      result.push({ ...comment, comments: select(comment.comments) });
+    }
+    return result;
+  };
+  const selected = answers.slice(0, maxAnswers).map(answer => ({ ...answer, comments: select(answer.comments) }));
+  const text = threadToMarkdown({ ...thread, answers: selected, comments: select(thread.comments) },
+    { includePost: parts.has("post") });
+  return { text, omitted };
+}
+
 function staffMarkdown(thread: Thread): string {
   const replies: string[] = [];
   const visit = (comment: Comment) => {
@@ -179,7 +217,7 @@ function staffMarkdown(thread: Thread): string {
   return replies.join("\n\n");
 }
 
-export async function getThreads(client: EdClient, options: {
+export async function getThreads(client: EdClient, options: ReplyOptions & {
   threadIds: number[];
   view: "triage" | "markdown" | "staff";
   maxCharsPerThread: number;
@@ -192,7 +230,10 @@ export async function getThreads(client: EdClient, options: {
       return { id, number: thread.number, courseId: thread.courseId, title: thread.title,
         createdAt: thread.createdAt, endorsement: projectEndorsement(thread) };
     }
-    const text = options.view === "staff" ? staffMarkdown(thread) : threadToMarkdown(thread);
-    return preview(id, text, options.maxCharsPerThread);
+    if (options.view === "staff") return preview(id, staffMarkdown(thread), options.maxCharsPerThread);
+    const { text, omitted } = selectedMarkdown(thread, options);
+    const result = preview(id, text, options.maxCharsPerThread);
+    if (omitted) result.truncated = true;
+    return result;
   });
 }

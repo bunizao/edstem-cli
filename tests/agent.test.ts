@@ -66,4 +66,20 @@ describe("agent reads", () => {
         firstReply: { requested: 1, measured: 1, meanSeconds: 600 } });
     expect(fetch).toHaveBeenCalledTimes(2);
   });
+
+  it("prioritizes staff before limiting answers and never includes excluded content", async () => {
+    const { run } = setup(() => ({ users: [{ id: 3, course_role: "tutor" }], thread: {
+      document: "Post body", answers: [
+        { user_id: 1, is_endorsed: true, document: "Student answer" },
+        { user_id: 3, document: "Staff answer", comments: [{ document: "Nested reply" }] },
+      ], comments: [{ document: "Top reply" }],
+    } }));
+    const text = await run("read_thread", { threadId: 1, prefer: "staff", maxAnswers: 1, maxComments: 1 });
+    expect(text).toContain("Staff answer");
+    expect(text).toContain("Nested reply");
+    expect(text).not.toMatch(/Student answer|Top reply/);
+    const batch = await run("get_threads", { threadIds: [1], include: ["endorsedAnswers"] });
+    expect(JSON.stringify(batch)).toContain("Student answer");
+    expect(JSON.stringify(batch)).not.toMatch(/Post body|Staff answer|Nested reply/);
+  });
 });

@@ -2,9 +2,9 @@ import { defineCatalog, type Catalog, type Operation } from "@bunizao/cli-kit/op
 import { z } from "zod";
 
 import { MCP_TOOL_CATALOG, type McpToolName } from "../mcp/catalog.js";
-import { lessonToMarkdown, slideToMarkdown, threadToMarkdown, validateSlideRange } from "../markdown.js";
+import { lessonToMarkdown, slideToMarkdown, validateSlideRange } from "../markdown.js";
 import { batchRead, preview } from "./batch.js";
-import { getThreads, summaryFields, threadResults, threadStats } from "./agent-threads.js";
+import { getThreads, selectedMarkdown, summaryFields, threadResults, threadStats } from "./agent-threads.js";
 import type { EdClient } from "./client.js";
 import { markdownToEdDocument } from "./document.js";
 import { listLessonFiles, listThreadFiles } from "./files.js";
@@ -54,6 +54,13 @@ const BUDGET = {
 const BATCH = {
   ...BUDGET,
   maxCharsPerItem: z.number().int().min(1).max(32000).default(4000).describe("Maximum characters per preview."),
+};
+const REPLY_OPTIONS = {
+  include: z.array(z.enum(["post", "answers", "comments", "staffAnswers", "endorsedAnswers"])).min(1).max(5)
+    .optional().describe("Sections for Markdown. Reply filters combine by union."),
+  prefer: z.enum(["staff", "endorsed"]).optional().describe("Sort these answers first before applying limits."),
+  maxAnswers: z.number().int().nonnegative().optional().describe("Maximum answers in Markdown."),
+  maxComments: z.number().int().nonnegative().optional().describe("Shared Markdown comment limit including nested replies."),
 };
 const THREAD_LIST_SHAPE = {
   ...BUDGET,
@@ -217,6 +224,7 @@ export const ED_OPERATIONS: readonly EdOperation[] = [
     }), async (client, input) => threadStats(client, threadSince(input)), ["courseId"]),
 
   operation("get_threads", "Read multiple threads", "read", z.object({
+    ...REPLY_OPTIONS,
     threadIds: z.array(z.number().int().positive()).min(1).max(20).describe("Global thread IDs, duplicates read once in first-seen order."),
     view: z.enum(["markdown", "triage", "staff"]).default("markdown").describe("Markdown previews, triage summaries, or staff answers and comments only."),
     ...BUDGET,
@@ -244,6 +252,7 @@ export const ED_OPERATIONS: readonly EdOperation[] = [
     projectActivity(await listCurrentActivity(client, { courseId, filterType, limit })), ["courseId"]),
 
   operation("read_thread", "Read thread", "read", z.object({
+    ...REPLY_OPTIONS,
     courseId: COURSE_REFERENCE.optional(),
     number: z.number().int().positive().optional().describe("Course-local thread #N (requires courseId)."),
     threadId: z.number().int().positive().optional().describe("Global thread ID (instead of courseId + number)."),
@@ -252,12 +261,13 @@ export const ED_OPERATIONS: readonly EdOperation[] = [
       ? courseId !== undefined && number !== undefined
       : courseId === undefined && number === undefined,
     { message: "Provide either threadId, or both courseId and number." }
-  ), async (client, { courseId, number, threadId }): Promise<string> => {
+  ), async (client, { courseId, number, threadId, ...options }): Promise<string> => {
     // The schema refinement guarantees exactly one of the two lookup forms.
     const thread = courseId !== undefined && number !== undefined
       ? await client.fetchCourseThread(await resolveCourseId(client, courseId), number)
       : await client.fetchThread(threadId!);
-    return threadToMarkdown(thread);
+    const { text, omitted } = selectedMarkdown(thread, options);
+    return omitted ? text + "\n[Reply limit reached]\n" : text;
   }),
 
   operation("read_lesson", "Read lesson", "read", z.object({
