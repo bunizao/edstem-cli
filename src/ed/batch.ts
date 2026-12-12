@@ -69,5 +69,5 @@ export async function batchRead(input: number[], budget: Budget, read: (id: numb
     Object.assign(first, preview(first.id, original, low), { truncated: true });
     if (fits(page, budget)) return page;
   }
-  throw new EdInputError("First batch result exceeds the output budget. Increase it or request fewer IDs.");
+  throw new EdInputError("First batch result exceeds the output budget. Increase it or request fewer IDs.", { code: "BUDGET_TOO_SMALL" });
 }

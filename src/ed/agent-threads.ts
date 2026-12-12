@@ -109,7 +109,7 @@ export async function threadResults(client: EdClient, options: ScanOptions & {
     } else high = count - 1;
   }
   if (best) return best;
-  throw new EdInputError("First result exceeds the output budget. Select fewer fields or increase the budget.");
+  throw new EdInputError("First result exceeds the output budget. Select fewer fields or increase the budget.", { code: "BUDGET_TOO_SMALL" });
 }
 
 export async function threadStats(client: EdClient, options: Omit<ScanOptions, "limit"> & {
@@ -153,7 +153,7 @@ export async function threadStats(client: EdClient, options: Omit<ScanOptions, "
     meta: { complete, stopReason: scan.stopReason, ...(!complete && { nextCursor: await scan.cursorAt(scan.offset) }) },
   };
   if (!fits(result, options)) {
-    throw new EdInputError("Grouped totals exceed the output budget. Omit groupBy or increase the budget.");
+    throw new EdInputError("Grouped totals exceed the output budget. Omit groupBy or increase the budget.", { code: "BUDGET_TOO_SMALL" });
   }
   return result;
 }

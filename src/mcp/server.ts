@@ -12,7 +12,7 @@ import { toolDefinition } from "@bunizao/cli-kit/operations";
 import { EdApiError, EdAuthExpiredError, type EdClient } from "../ed/client.js";
 import { COURSE_REFERENCE, ED_OPERATIONS, LESSON_ID, POSTING_OPERATIONS } from "../ed/catalog.js";
 import type { LessonFile } from "../ed/models.js";
-import { EdInputError } from "../ed/operations.js";
+import { EdCourseNotFoundError, EdInputError } from "../ed/operations.js";
 import { VERSION } from "../version.js";
 import { toolDescription } from "./catalog.js";
 import {
@@ -498,14 +498,19 @@ async function runTool(
       return jsonError(
         "EDSTEM_REAUTH_REQUIRED",
         error.message,
-        runtime.authErrorExtra?.(context)
+        { ...runtime.authErrorExtra?.(context), code: "AUTH_EXPIRED", retryable: false }
       );
     }
     if (error instanceof EdInputError) {
-      return jsonError("INVALID_ARGUMENT", error.message);
+      const guidance = error instanceof EdCourseNotFoundError
+        ? { code: "COURSE_NOT_FOUND", suggestedTool: "list_courses" } : error.guidance;
+      return jsonError("INVALID_ARGUMENT", error.message, guidance && { ...guidance, retryable: false });
     }
     if (error instanceof EdApiError) {
-      return jsonError("EDSTEM_API_ERROR", error.message, { statusCode: error.statusCode });
+      const statusCode = error.statusCode;
+      const retryable = mode === "read" && (error.kind === "network" || statusCode === 429 || statusCode >= 500);
+      return jsonError("EDSTEM_API_ERROR", error.message, { statusCode, retryable,
+        ...(statusCode === 429 && { code: "RATE_LIMITED" }) });
     }
     const message = error instanceof Error ? error.message : String(error);
     return jsonError("EDSTEM_UPSTREAM_ERROR", message);

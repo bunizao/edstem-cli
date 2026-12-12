@@ -88,6 +88,15 @@ describe("stdio MCP adapter", () => {
     });
   });
 
+  it("distinguishes rate limits from invalid continuation requests", async () => {
+    const fetch = vi.fn<FetchLike>().mockResolvedValue(Response.json({}, { status: 429 }));
+    const client = await connect(new EdClient({ fetch, token: "fixture", maxRetries: 0 }));
+    const invalid = await client.callTool({ name: "list_threads", arguments: { courseId: 10, cursor: "bad" } });
+    expect(parseToolResult(invalid)).toMatchObject({ error: { code: "INVALID_CURSOR", retryable: false } });
+    const limited = await client.callTool({ name: "get_thread", arguments: { threadId: 1 } });
+    expect(parseToolResult(limited)).toMatchObject({ error: { code: "RATE_LIMITED", retryable: true } });
+  });
+
   it("applies a configurable server budget with per-call overrides", async () => {
     const fetch = vi.fn<FetchLike>().mockImplementation(async () => Response.json({
       slide: { title: "A".repeat(800) },
@@ -524,7 +533,9 @@ describe("stdio MCP adapter", () => {
 
     expect(result.isError).toBe(true);
     expect(parseToolResult(result)).toMatchObject({
-      error: { message: expect.stringContaining("is ambiguous"), type: "INVALID_ARGUMENT" },
+      error: { message: expect.stringContaining("is ambiguous"), type: "INVALID_ARGUMENT",
+        code: "COURSE_AMBIGUOUS", suggestedTool: "list_courses", retryable: false,
+        candidates: expect.arrayContaining([expect.objectContaining({ id: 101 })]) },
     });
     expect(fetch).toHaveBeenCalledOnce();
   });
