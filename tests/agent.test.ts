@@ -1,7 +1,7 @@
 import { describe, it, expect, vi } from "vitest";
 import { runOperation } from "@bunizao/cli-kit/operations";
 import { ED_OPERATIONS } from "../src/ed/catalog.js";
-import { EdClient } from "../src/ed/client.js";
+import { createMemoryReadCache, EdClient } from "../src/ed/client.js";
 
 function setup(handler: (url: URL) => unknown) {
   const fetch = vi.fn(async (url: URL | RequestInfo) => Response.json(handler(new URL(String(url)))));
@@ -94,5 +94,18 @@ describe("agent reads", () => {
         [11, "Lab", "https://edstem.org/au/courses/42/discussion/11"],
       ],
     });
+  });
+
+  it("reports cache provenance without leaking it into later calls and refreshes on demand", async () => {
+    const fetch = vi.fn(async () => Response.json({ thread: { id: 5, course_id: 8 } }));
+    const client = new EdClient({ token: "fixture", fetch, readCache: createMemoryReadCache(), apiBaseUrl: "https://us.edstem.org/api/" });
+    const op = ED_OPERATIONS.find(op => op.name === "get_thread")!;
+    const args = { threadId: 5, includeCache: true, includeUrl: true };
+    expect(await runOperation(op, client, args)).toMatchObject({ cache: { source: "live" },
+      url: "https://edstem.org/us/courses/8/discussion/5" });
+    expect(await runOperation(op, client, args)).toMatchObject({ cache: { source: "cache", ageSeconds: expect.any(Number) } });
+    expect(await runOperation(op, client, { threadId: 5 })).not.toHaveProperty("cache");
+    expect(await runOperation(op, client, { ...args, fresh: true })).toMatchObject({ cache: { source: "live" } });
+    expect(fetch).toHaveBeenCalledTimes(2);
   });
 });

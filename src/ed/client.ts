@@ -26,6 +26,28 @@ export type EdCacheKind =
   | "attempts"
   | "marking";
 
+export interface ReadInfo {
+  source: "cache" | "live";
+  fetchedAt?: string;
+  ageSeconds?: number;
+}
+export interface ReadOptions {
+  fresh?: boolean;
+  onRead?: (info: ReadInfo) => void;
+}
+
+// Shared memory caches preserve object identity across clients. Persistent cache
+// adapters can return a copy, in which case the original time is unknown.
+const fetchedTimes = new WeakMap<object, number>();
+function reportRead(options: ReadOptions, value: object, source: ReadInfo["source"]) {
+  const now = Date.now();
+  if (source === "live") fetchedTimes.set(value, now);
+  const time = fetchedTimes.get(value);
+  options.onRead?.({ source, ...(time !== undefined && {
+    fetchedAt: new Date(time).toISOString(), ageSeconds: Math.max(0, Math.floor((now - time) / 1000)),
+  }) });
+}
+
 export interface EdReadCache {
   /** Capture an opaque generation token for `kind` before starting a live fetch. */
   captureGeneration?(kind: EdCacheKind): string | Promise<string>;
@@ -375,12 +397,15 @@ export class EdClient {
   async fetchCourseThread(
     courseId: number,
     number: number,
-    options: { fresh?: boolean } = {}
+    options: ReadOptions = {}
   ): Promise<Thread> {
     const cacheKey = `course:${courseId}:${number}`;
     if (!options.fresh && this.readCache) {
       const cached = await this.readCache.get<Thread>("thread", cacheKey);
-      if (cached) return cached;
+      if (cached) {
+        reportRead(options, cached, "cache");
+        return cached;
+      }
     }
     const gen = this.cacheGenerations.thread;
     const extGen = await this.captureExternalGeneration("thread");
@@ -388,14 +413,18 @@ export class EdClient {
     const users = buildUsersMap(asArray(data.users));
     const thread = parseThread(asRecord(data.thread ?? data), users);
     await this.setReadCache("thread", cacheKey, thread, this.readCacheTtls.thread, gen, extGen);
+    reportRead(options, thread, "live");
     return thread;
   }
 
-  async fetchLesson(lessonId: number, options: { fresh?: boolean; view?: boolean } = {}): Promise<Lesson> {
+  async fetchLesson(lessonId: number, options: ReadOptions & { view?: boolean } = {}): Promise<Lesson> {
     const cacheKey = String(lessonId);
     if (!options.view && !options.fresh && this.readCache) {
       const cached = await this.readCache.get<Lesson>("lesson", cacheKey);
-      if (cached) return cached;
+      if (cached) {
+        reportRead(options, cached, "cache");
+        return cached;
+      }
     }
     const gen = this.cacheGenerations.lesson;
     const extGen = options.view ? undefined : await this.captureExternalGeneration("lesson");
@@ -409,6 +438,7 @@ export class EdClient {
     } else {
       await this.setReadCache("lesson", cacheKey, lesson, this.readCacheTtls.lesson, gen, extGen);
     }
+    reportRead(options, lesson, "live");
     return lesson;
   }
 
@@ -657,11 +687,14 @@ export class EdClient {
     await this.invalidateCache(["threads", "thread"]);
   }
 
-  async fetchThread(threadId: number, options: { fresh?: boolean } = {}): Promise<Thread> {
+  async fetchThread(threadId: number, options: ReadOptions = {}): Promise<Thread> {
     const cacheKey = `id:${threadId}`;
     if (!options.fresh && this.readCache) {
       const cached = await this.readCache.get<Thread>("thread", cacheKey);
-      if (cached) return cached;
+      if (cached) {
+        reportRead(options, cached, "cache");
+        return cached;
+      }
     }
     const gen = this.cacheGenerations.thread;
     const extGen = await this.captureExternalGeneration("thread");
@@ -669,6 +702,7 @@ export class EdClient {
     const users = buildUsersMap(asArray(data.users));
     const thread = parseThread(asRecord(data.thread ?? data), users);
     await this.setReadCache("thread", cacheKey, thread, this.readCacheTtls.thread, gen, extGen);
+    reportRead(options, thread, "live");
     return thread;
   }
 

@@ -5,7 +5,7 @@ import { MCP_TOOL_CATALOG, type McpToolName } from "../mcp/catalog.js";
 import { lessonToMarkdown, slideToMarkdown, validateSlideRange } from "../markdown.js";
 import { batchRead, preview } from "./batch.js";
 import { getThreads, selectedMarkdown, summaryFields, threadResults, threadStats } from "./agent-threads.js";
-import type { EdClient } from "./client.js";
+import type { EdClient, ReadInfo } from "./client.js";
 import { markdownToEdDocument } from "./document.js";
 import { listLessonFiles, listThreadFiles } from "./files.js";
 import type { LessonFile } from "./models.js";
@@ -51,6 +51,11 @@ const BUDGET = {
   maxChars: OUTPUT_BUDGET,
   maxTokens: z.number().int().min(512).max(1_000_000).optional().describe("Conservative token ceiling using UTF-8 bytes of the JSON result."),
 };
+const FRESH = z.boolean().optional().describe("Bypass cached reads.");
+const DETAIL = {
+  fresh: FRESH,
+  includeCache: z.boolean().optional().describe("Report cache source and age when available."),
+};
 const BATCH = {
   ...BUDGET,
   maxCharsPerItem: z.number().int().min(1).max(32000).default(4000).describe("Maximum characters per preview."),
@@ -64,6 +69,7 @@ const REPLY_OPTIONS = {
 };
 const SOURCE = z.boolean().optional().describe("Include a regional Ed discussion URL when known.");
 const THREAD_LIST_SHAPE = {
+  fresh: FRESH,
   includeUrl: SOURCE,
   format: z.enum(["objects", "compact"]).optional().describe("Compact returns columns and positional rows."),
   ...BUDGET,
@@ -168,10 +174,11 @@ export const ED_OPERATIONS: readonly EdOperation[] = [
 
   operation("get_lessons", "Read multiple lessons", "read", z.object({
     ...BATCH,
+    fresh: FRESH,
     lessonIds: z.array(LESSON_ID).min(1).max(20).describe("Lesson IDs in reading order."),
     view: z.enum(["outline", "markdown"]).default("outline").describe("Outline or full lesson Markdown."),
   }), async (client, input) => batchRead(input.lessonIds, input, async id =>
-    preview(id, lessonToMarkdown(await client.fetchLesson(id), { outline: input.view === "outline" }), input.maxCharsPerItem)
+    preview(id, lessonToMarkdown(await client.fetchLesson(id, { fresh: input.fresh }), { outline: input.view === "outline" }), input.maxCharsPerItem)
   ), ["lessonIds"]),
 
   operation("get_slides", "Read multiple slides", "read", z.object({
@@ -182,12 +189,16 @@ export const ED_OPERATIONS: readonly EdOperation[] = [
   ), ["slideIds"]),
 
   operation("get_lesson", "Get lesson", "read", z.object({
+    ...DETAIL,
     includeContent: z.boolean().optional().default(true).describe(
       "Include slide content (default true); set false for compact slide-ID discovery."
     ),
     lessonId: LESSON_ID,
-  }), async (client, { includeContent, lessonId }) =>
-    projectLessonDetail(await client.fetchLesson(lessonId), { includeContent }), ["lessonId"]),
+  }), async (client, { includeContent, lessonId, fresh, includeCache }) => {
+    let cache: ReadInfo | undefined;
+    const lesson = await client.fetchLesson(lessonId, { fresh, onRead: info => { cache = info; } });
+    return { ...projectLessonDetail(lesson, { includeContent }), ...(includeCache && { cache }) };
+  }, ["lessonId"]),
 
   operation("list_lesson_files", "List lesson files", "read", z.object({ lessonId: LESSON_ID }),
     async (client, { lessonId }): Promise<LessonFile[]> => listLessonFiles(await client.fetchLesson(lessonId)), ["lessonId"]),
@@ -227,6 +238,7 @@ export const ED_OPERATIONS: readonly EdOperation[] = [
     }), async (client, input) => threadStats(client, threadSince(input)), ["courseId"]),
 
   operation("get_threads", "Read multiple threads", "read", z.object({
+    fresh: FRESH,
     ...REPLY_OPTIONS,
     includeUrl: SOURCE,
     threadIds: z.array(z.number().int().positive()).min(1).max(20).describe("Global thread IDs, duplicates read once in first-seen order."),
@@ -236,17 +248,31 @@ export const ED_OPERATIONS: readonly EdOperation[] = [
   }), getThreads, ["threadIds"]),
 
   operation("get_thread", "Get thread", "read", z.object({
+    ...DETAIL,
+    includeUrl: SOURCE,
     includeHtml: INCLUDE_HTML,
     threadId: z.number().int().positive().describe("Global thread ID (use get_course_thread for #N)."),
-  }), async (client, { includeHtml, threadId }) => projectThreadDetail(await client.fetchThread(threadId), { includeHtml }), ["threadId"]),
+  }), async (client, { includeHtml, fresh, includeUrl, includeCache, threadId }) => {
+    let cache: ReadInfo | undefined;
+    const options = { fresh, onRead: (info: ReadInfo) => { cache = info; } };
+    const thread = await client.fetchThread(threadId, options);
+    return { ...projectThreadDetail(thread, { includeHtml }), ...(includeCache && { cache }),
+      ...(includeUrl && { url: client.threadUrl(thread) }) };
+  }, ["threadId"]),
 
   operation("get_course_thread", "Get thread by course number", "read", z.object({
     courseId: COURSE_REFERENCE,
+    ...DETAIL,
+    includeUrl: SOURCE,
     includeHtml: INCLUDE_HTML,
     number: z.number().int().positive().describe("Course-local thread number (#N)."),
-  }), async (client, { courseId, includeHtml, number }) =>
-    projectThreadDetail(await client.fetchCourseThread(await resolveCourseId(client, courseId), number), { includeHtml }),
-  ["courseId", "number"]),
+  }), async (client, { includeHtml, fresh, includeUrl, includeCache, courseId, number }) => {
+    let cache: ReadInfo | undefined;
+    const options = { fresh, onRead: (info: ReadInfo) => { cache = info; } };
+    const thread = await client.fetchCourseThread(await resolveCourseId(client, courseId, options), number, options);
+    return { ...projectThreadDetail(thread, { includeHtml }), ...(includeCache && { cache }),
+      ...(includeUrl && { url: client.threadUrl(thread) }) };
+  }, ["courseId", "number"]),
 
   operation("list_activity", "List my activity", "read", z.object({
     courseId: COURSE_REFERENCE.optional().describe("Course ID or code to filter by; omit for all."),
@@ -256,6 +282,7 @@ export const ED_OPERATIONS: readonly EdOperation[] = [
     projectActivity(await listCurrentActivity(client, { courseId, filterType, limit })), ["courseId"]),
 
   operation("read_thread", "Read thread", "read", z.object({
+    fresh: FRESH,
     ...REPLY_OPTIONS,
     courseId: COURSE_REFERENCE.optional(),
     number: z.number().int().positive().optional().describe("Course-local thread #N (requires courseId)."),
@@ -268,20 +295,21 @@ export const ED_OPERATIONS: readonly EdOperation[] = [
   ), async (client, { courseId, number, threadId, ...options }): Promise<string> => {
     // The schema refinement guarantees exactly one of the two lookup forms.
     const thread = courseId !== undefined && number !== undefined
-      ? await client.fetchCourseThread(await resolveCourseId(client, courseId), number)
-      : await client.fetchThread(threadId!);
+      ? await client.fetchCourseThread(await resolveCourseId(client, courseId, options), number, options)
+      : await client.fetchThread(threadId!, options);
     const { text, omitted } = selectedMarkdown(thread, options);
     return omitted ? text + "\n[Reply limit reached]\n" : text;
   }),
 
   operation("read_lesson", "Read lesson", "read", z.object({
+    fresh: FRESH,
     fromSlide: z.number().int().positive().optional().describe("First 1-based slide index to include."),
     lessonId: LESSON_ID,
     outline: z.boolean().optional().default(false).describe("Return outline and slide index without slide bodies."),
     toSlide: z.number().int().positive().optional().describe("Last 1-based slide index to include."),
-  }), async (client, { fromSlide, lessonId, outline, toSlide }): Promise<string> => {
+  }), async (client, { fresh, fromSlide, lessonId, outline, toSlide }): Promise<string> => {
     validateSlideRange({ fromSlide, toSlide });
-    return lessonToMarkdown(await client.fetchLesson(lessonId), { fromSlide, outline, toSlide });
+    return lessonToMarkdown(await client.fetchLesson(lessonId, { fresh }), { fromSlide, outline, toSlide });
   }, ["lessonId"]),
 
   operation("read_slide", "Read slide", "read", z.object({

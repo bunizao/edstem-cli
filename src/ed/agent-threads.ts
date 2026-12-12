@@ -61,7 +61,7 @@ export async function threadResults(client: EdClient, options: ScanOptions & {
   maxSnippets?: number;
   rankByRelevance?: boolean;
 }) {
-  const scan = options.includeMeta || options.cursor || options.maxChars || options.maxTokens ? await scanThreads(client, options) : undefined;
+  const scan = options.fresh || options.includeMeta || options.cursor || options.maxChars || options.maxTokens ? await scanThreads(client, options) : undefined;
   const threads = scan ? scan.rows.map(row => row.thread) : await listThreads(client, options);
   const query = options.query?.toLowerCase();
   const entries = threads.map(thread => {
@@ -89,7 +89,7 @@ export async function threadResults(client: EdClient, options: ScanOptions & {
     const columns = [...new Set([...(requested ?? []), ...values.flatMap(value => Object.keys(value))])];
     return { columns, rows: values.map(value => columns.map(key => value[key] ?? null)) };
   };
-  if (!scan) return options.format === "compact" ? encode(items) : items;
+  if (!scan || !(options.includeMeta || options.cursor || options.maxChars || options.maxTokens)) return options.format === "compact" ? encode(items) : items;
   const { stopReason } = scan;
   const complete = stopReason === "end";
   const result = { ...encode(items), meta: { returned: items.length, complete, stopReason,
@@ -142,7 +142,7 @@ export async function threadStats(client: EdClient, options: Omit<ScanOptions, "
   const popular = options.top && scan.rows.map(({ thread }) => ({
     id: thread.id, title: thread.title, replies: thread.metrics.replyCount, votes: thread.metrics.voteCount,
   })).sort((a, b) => b.replies - a.replies || b.votes - a.votes).slice(0, options.top);
-  const response = options.responseSample && await firstReplies(client, scan.rows
+  const response = options.responseSample && await firstReplies(client, options.fresh, scan.rows
     .filter(({ thread }) => thread.type === "question").slice(0, options.responseSample).map(row => row.thread.id));
   const complete = scan.stopReason === "end";
   const result = {
@@ -158,10 +158,10 @@ export async function threadStats(client: EdClient, options: Omit<ScanOptions, "
   return result;
 }
 
-async function firstReplies(client: EdClient, ids: number[]) {
+async function firstReplies(client: EdClient, fresh: boolean | undefined, ids: number[]) {
   const times: number[] = [];
   const { errors } = await batchRead(ids, {}, async id => {
-    const thread = await client.fetchThread(id);
+    const thread = await client.fetchThread(id, { fresh });
     const start = Date.parse(thread.createdAt);
     let first = Infinity;
     for (const reply of [...thread.answers, ...thread.comments]) {
@@ -228,6 +228,7 @@ function staffMarkdown(thread: Thread): string {
 
 export async function getThreads(client: EdClient, options: ReplyOptions & {
   threadIds: number[];
+  fresh?: boolean;
   includeUrl?: boolean;
   view: "triage" | "markdown" | "staff";
   maxCharsPerThread: number;
@@ -235,7 +236,7 @@ export async function getThreads(client: EdClient, options: ReplyOptions & {
   maxTokens?: number;
 }) {
   return batchRead(options.threadIds, options, async id => {
-    const thread = await client.fetchThread(id);
+    const thread = await client.fetchThread(id, { fresh: options.fresh });
     const source = options.includeUrl ? { url: client.threadUrl(thread) } : {};
     if (options.view === "triage") {
       return { id, ...source, number: thread.number, courseId: thread.courseId, title: thread.title,

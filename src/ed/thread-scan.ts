@@ -3,12 +3,12 @@ import { compileThreadFilter } from "./filter.js";
 import type { Thread } from "./models.js";
 import { EdInputError, passedSince, resolveCourseId, type ThreadListOptions } from "./operations.js";
 
-export type ScanOptions = ThreadListOptions & { cursor?: string; sinceInput?: string };
+export type ScanOptions = ThreadListOptions & { cursor?: string; fresh?: boolean; sinceInput?: string };
 
 // Walk raw positions so a sparse match or a partial page never skips the remaining rows.
 // Fresh pages avoid combining a cached first offset with live later offsets.
 export async function scanThreads(client: EdClient, options: ScanOptions) {
-  const courseId = await resolveCourseId(client, options.courseId);
+  const courseId = await resolveCourseId(client, options.courseId, { fresh: options.fresh });
   const scope = JSON.stringify([courseId, options.sort, options.query, options.sinceInput,
     options.category, options.subcategory, options.threadType, options.answered,
     options.unread, options.hasStaffAnswer]);
