@@ -12,7 +12,7 @@ import { toolDefinition } from "@bunizao/cli-kit/operations";
 import { EdApiError, EdAuthExpiredError, type EdClient } from "../ed/client.js";
 import { COURSE_REFERENCE, ED_OPERATIONS, LESSON_ID, POSTING_OPERATIONS } from "../ed/catalog.js";
 import type { LessonFile } from "../ed/models.js";
-import { EdInputError } from "../ed/operations.js";
+import { EdCourseNotFoundError, EdInputError } from "../ed/operations.js";
 import { VERSION } from "../version.js";
 import { toolDescription } from "./catalog.js";
 import {
@@ -97,7 +97,11 @@ export interface McpToolContext {
   };
 }
 
+const BUDGET_TOOLS = new Set(["list_threads", "search_threads", "get_thread_stats", "get_threads", "get_lessons", "get_slides"]);
+
 export interface EdMcpRuntime {
+  profile?: string;
+  defaultMaxTokens?: string;
   authErrorExtra?: (context: McpToolContext) => Record<string, unknown>;
   /** Gate for tools that publish content to a course; defaults to canWrite. */
   canPost?: (context: McpToolContext) => boolean;
@@ -148,7 +152,26 @@ const POST_TOOL_NAMES = new Set<string>(
   OPERATION_SPECS.filter((spec) => spec.mode === "post").map((spec) => spec.operation.name)
 );
 
-const cachedBaseToolsList = new Map<boolean, ToolsListResult>();
+const profiles = z.enum(["full", "minimal", "student", "research", "readonly"]);
+type Profile = z.infer<typeof profiles>;
+
+const minimal = new Set(["list_courses", "list_threads", "search_threads", "read_thread", "list_lessons", "read_lesson"]);
+const research = new Set([...minimal, "get_thread_stats", "get_threads", "get_thread", "get_course_thread",
+  "get_lessons", "get_slides", "read_slide", "list_thread_files", "list_lesson_files", "list_modules"]);
+const student = new Set([...research, "list_grades", "list_activity", "get_lesson", "list_slide_questions",
+  "list_slide_responses", "mark_lessons_read", "submit_slide_answer", "submit_slide"]);
+
+function enabled(profile: Profile, operation: typeof ED_OPERATIONS[number]) {
+  switch (profile) {
+    case "minimal": return minimal.has(operation.name);
+    case "research": return research.has(operation.name);
+    case "student": return student.has(operation.name);
+    case "readonly": return !operation.mutates;
+    case "full": return true;
+  }
+}
+
+const cachedBaseToolsList = new Map<string, ToolsListResult>();
 const cachedFilteredToolsList = new Map<string, ToolsListResult>();
 
 function stripSchemaNoise(node: unknown): unknown {
@@ -181,12 +204,12 @@ function cleanToolsListResult(raw: ToolsListResult): ToolsListResult {
 
 function filterToolsListResult(
   base: ToolsListResult,
-  hasWidgetTools: boolean,
+  catalogKey: string,
   allowWrite: boolean,
   allowPost: boolean,
   showWidgets: boolean
 ): ToolsListResult {
-  const key = `${hasWidgetTools}:${allowWrite}:${allowPost}:${showWidgets}`;
+  const key = `${catalogKey}:${allowWrite}:${allowPost}:${showWidgets}`;
   const cached = cachedFilteredToolsList.get(key);
   if (cached) return cached;
   const filtered: ToolsListResult = {
@@ -214,7 +237,7 @@ function memoizeToolsList(
   runtime: EdMcpRuntime,
   widgetsMode: boolean | "auto"
 ): void {
-  const hasWidgetTools = widgetsMode !== false;
+  const catalogKey = `${runtime.profile ?? "full"}:${widgetsMode !== false}`;
   const internal = server.server as unknown as {
     _requestHandlers?: Map<string, (...args: unknown[]) => unknown>;
   };
@@ -224,12 +247,12 @@ function memoizeToolsList(
       const allowWrite = runtime.canWrite(extra);
       const allowPost = allowWrite && (runtime.canPost ?? runtime.canWrite)(extra);
       const showWidgets = shouldShowWidgets(server, widgetsMode);
-      return filterToolsListResult(base, hasWidgetTools, allowWrite, allowPost, showWidgets);
+      return filterToolsListResult(base, catalogKey, allowWrite, allowPost, showWidgets);
     };
 
     internal._requestHandlers!.set("tools/list", (...args: unknown[]) => {
       const extra = (args[1] ?? {}) as McpToolContext;
-      const cached = cachedBaseToolsList.get(hasWidgetTools);
+      const cached = cachedBaseToolsList.get(catalogKey);
       if (cached !== undefined) {
         return projectForRequest(cached, extra);
       }
@@ -237,12 +260,12 @@ function memoizeToolsList(
       if (result && typeof (result as Promise<unknown>).then === "function") {
         return (result as Promise<ToolsListResult>).then((resolved) => {
           const cleaned = cleanToolsListResult(resolved);
-          cachedBaseToolsList.set(hasWidgetTools, cleaned);
+          cachedBaseToolsList.set(catalogKey, cleaned);
           return projectForRequest(cleaned, extra);
         });
       }
       const cleaned = cleanToolsListResult(result as ToolsListResult);
-      cachedBaseToolsList.set(hasWidgetTools, cleaned);
+      cachedBaseToolsList.set(catalogKey, cleaned);
       return projectForRequest(cleaned, extra);
     });
   }
@@ -271,7 +294,12 @@ function memoizeToolsList(
 }
 
 export function createEdMcpServer(runtime: EdMcpRuntime): McpServer {
-  const widgetsMode: boolean | "auto" = runtime.widgets ?? true;
+  const defaultMaxTokens = runtime.defaultMaxTokens
+    ? z.coerce.number().int().min(512).max(1_000_000).parse(runtime.defaultMaxTokens)
+    : undefined;
+  const profile = profiles.parse(runtime.profile ?? "full");
+  const widgetsMode: boolean | "auto" = profile === "minimal" || profile === "research"
+    ? false : runtime.widgets ?? true;
   const registerWidgetTools = widgetsMode !== false;
   const server = new McpServer(
     { name: "edstem", version: VERSION },
@@ -281,8 +309,11 @@ export function createEdMcpServer(runtime: EdMcpRuntime): McpServer {
   // Every data tool comes from the Operation catalog that edstem-cli/core publishes.
   for (const spec of OPERATION_SPECS) {
     const { config, isEmpty, isFileOp, mode, operation } = spec;
+    if (!enabled(profile, operation)) continue;
     const call = (input: Record<string, unknown>, extra: McpToolContext) => runTool(runtime, extra, mode, async (client) => {
-      const result = await operation.run(client, input);
+      const args = defaultMaxTokens && BUDGET_TOOLS.has(operation.name) && input.maxTokens === undefined
+        ? { ...input, maxTokens: defaultMaxTokens } : input;
+      const result = await operation.run(client, args);
       if (typeof result === "string") return textResult(result);
       if (isFileOp) return fileLinksResult(result as LessonFile[]);
       return compactMcpPayload(operation.name, input, result);
@@ -295,7 +326,7 @@ export function createEdMcpServer(runtime: EdMcpRuntime): McpServer {
     }
   }
 
-  server.registerPrompt(
+  if (profile !== "minimal") server.registerPrompt(
     "triage_unanswered",
     {
       argsSchema: TRIAGE_PROMPT_SCHEMA,
@@ -447,14 +478,14 @@ function triagePrompt(courseId: string, limit: string | undefined): string {
     `Triage the unanswered Ed threads of course ${courseId}.`,
     "",
     `1. Call list_threads with courseId=${courseId}, answered=false, sort="new"`
-      + `, limit=${limit ?? "30"}.`,
-    "2. Call get_thread on every thread returned, using its id.",
+      + `, limit=${limit ?? "30"}, includeMeta=true. Mention any scan or result limit.`,
+    "2. Call get_threads with view=triage in groups of up to 20 global IDs. Report failed IDs separately.",
     "3. Produce a Markdown table with one row per thread and these columns:",
     "   thread number, title, age (how long since createdAt), staff replied"
       + " (yes or no, from endorsement.hasStaffAnswer), suggested next step.",
     "",
     "Order the rows oldest first, keep each suggested next step to one short sentence,"
-      + " and say so plainly if nothing needs attention.",
+      + " and say so plainly if the scan is complete and nothing needs attention.",
   ].join("\n");
 }
 
@@ -490,14 +521,19 @@ async function runTool(
       return jsonError(
         "EDSTEM_REAUTH_REQUIRED",
         error.message,
-        runtime.authErrorExtra?.(context)
+        { ...runtime.authErrorExtra?.(context), code: "AUTH_EXPIRED", retryable: false }
       );
     }
     if (error instanceof EdInputError) {
-      return jsonError("INVALID_ARGUMENT", error.message);
+      const guidance = error instanceof EdCourseNotFoundError
+        ? { code: "COURSE_NOT_FOUND", suggestedTool: "list_courses" } : error.guidance;
+      return jsonError("INVALID_ARGUMENT", error.message, guidance && { ...guidance, retryable: false });
     }
     if (error instanceof EdApiError) {
-      return jsonError("EDSTEM_API_ERROR", error.message, { statusCode: error.statusCode });
+      const statusCode = error.statusCode;
+      const retryable = mode === "read" && (error.kind === "network" || statusCode === 429 || statusCode >= 500);
+      return jsonError("EDSTEM_API_ERROR", error.message, { statusCode, retryable,
+        ...(statusCode === 429 && { code: "RATE_LIMITED" }) });
     }
     const message = error instanceof Error ? error.message : String(error);
     return jsonError("EDSTEM_UPSTREAM_ERROR", message);
@@ -565,7 +601,7 @@ function compactMcpPayload(
     }
     return copy;
   }
-  if (COURSE_LIST_OPERATIONS.has(operationName) && Array.isArray(payload)) {
+  if (!input.fields && COURSE_LIST_OPERATIONS.has(operationName) && Array.isArray(payload)) {
     // When the caller already passed a numeric courseId, every row's courseId is redundant;
     // when they passed a unit code, keep resolved numeric courseId on row 0 and drop repeats.
     const dropAll = typeof input.courseId === "number";

@@ -2,8 +2,10 @@ import { defineCatalog, type Catalog, type Operation } from "@bunizao/cli-kit/op
 import { z } from "zod";
 
 import { MCP_TOOL_CATALOG, type McpToolName } from "../mcp/catalog.js";
-import { lessonToMarkdown, slideToMarkdown, threadToMarkdown, validateSlideRange } from "../markdown.js";
-import type { EdClient } from "./client.js";
+import { lessonToMarkdown, slideToMarkdown, validateSlideRange } from "../markdown.js";
+import { batchRead, preview } from "./batch.js";
+import { getThreads, selectedMarkdown, summaryFields, threadResults, threadStats } from "./agent-threads.js";
+import type { EdClient, ReadInfo } from "./client.js";
 import { markdownToEdDocument } from "./document.js";
 import { listLessonFiles, listThreadFiles } from "./files.js";
 import type { LessonFile } from "./models.js";
@@ -13,7 +15,6 @@ import {
   listCurrentActivity,
   listGrades,
   listLessons,
-  listThreads,
   parseSinceValue,
   readLessons,
   resolveCourseId,
@@ -30,7 +31,6 @@ import {
   projectQuestionResponse,
   projectSlide,
   projectThreadDetail,
-  projectThreadSummary,
   projectGrade,
 } from "./projections.js";
 
@@ -44,17 +44,50 @@ export const COURSE_REFERENCE = z.union([
   z.number().int().positive(),
   z.string().trim().min(1),
 ]).describe("Course ID, unit code as Ed shows it, or unit name.");
+const OUTPUT_BUDGET = z.number().int().min(512).max(1_000_000).optional().describe(
+  "JSON budget in UTF-16 units. Enables list metadata."
+);
+const BUDGET = {
+  maxChars: OUTPUT_BUDGET,
+  maxTokens: z.number().int().min(512).max(1_000_000).optional().describe("Token cap estimated by JSON UTF-8 bytes."),
+};
+const FRESH = z.boolean().optional().describe("Bypass cached reads.");
+const DETAIL = {
+  fresh: FRESH,
+  includeCache: z.boolean().optional().describe("Report cache source and age when available."),
+};
+const BATCH = {
+  ...BUDGET,
+  maxCharsPerItem: z.number().int().min(1).max(32000).default(4000).describe("Maximum characters per preview."),
+};
+const REPLY_OPTIONS = {
+  include: z.array(z.enum(["post", "answers", "comments", "staffAnswers", "endorsedAnswers"])).min(1).max(5)
+    .optional().describe("Sections for Markdown. Reply filters combine by union."),
+  prefer: z.enum(["staff", "endorsed"]).optional().describe("Sort these answers first before applying limits."),
+  maxAnswers: z.number().int().nonnegative().optional().describe("Answer limit."),
+  maxComments: z.number().int().nonnegative().optional().describe("Comment limit including nested replies."),
+};
+const SOURCE = z.boolean().optional().describe("Add Ed discussion URL if known.");
 const THREAD_LIST_SHAPE = {
+  fresh: FRESH,
+  includeUrl: SOURCE,
+  format: z.enum(["objects", "compact"]).optional().describe("Compact uses columns and rows."),
+  ...BUDGET,
+  hasStaffAnswer: z.boolean().optional().describe("Ed staff answer flag. Excludes unknowns."),
+  unread: z.boolean().optional().describe("True for unseen threads only."),
+  fields: z.array(z.enum(summaryFields)).min(1).max(summaryFields.length).optional().describe("Select fields. Keep id for follow-ups."),
+  cursor: z.string().min(1).max(96).optional().describe("Use meta.nextCursor with unchanged filters and no offset."),
+  includeMeta: z.boolean().optional().describe("Report completeness and nextCursor."),
   answered: z.boolean().optional().describe("True for answered, false for unanswered; omit for both."),
   category: z.string().trim().min(1).optional().describe("Exact top-level category as Ed shows it."),
   courseId: COURSE_REFERENCE,
   limit: z.number().int().positive().max(100).optional().default(30).describe("Max threads (1-100, default 30)."),
   offset: z.number().int().min(0).optional().default(0).describe("Unfiltered stream offset."),
   since: z.string().trim().min(1).optional().describe(
-    'Created at/after ISO date/datetime or relative offset ("7d", "12h", "2w").'
+    'Created since ISO date/time, 7d, 12h or 2w.'
   ),
   sort: z.enum(["new", "old", "top", "hot"]).optional().default("new").describe(
-    'Sort order (default "new"; pinned threads may stay first).'
+    'Order (pinned threads may stay first).'
   ),
   subcategory: z.string().trim().min(1).optional().describe("Exact second-level subcategory as Ed shows it."),
   threadType: z.string().trim().min(1).optional().describe('Thread type, e.g. "question" or "post".'),
@@ -102,6 +135,7 @@ function operation<S extends z.ZodType<Record<string, unknown>>>(
 
 const threadSince = <T extends { since?: string | undefined }>({ since, ...rest }: T) => ({
   ...rest,
+  sinceInput: since,
   since: since ? parseSinceValue(since) : undefined,
 });
 
@@ -138,13 +172,33 @@ export const ED_OPERATIONS: readonly EdOperation[] = [
   }), async (client, { courseId, queries }) => (await listGrades(client, courseId, queries)).map(projectGrade),
   ["courseId", "queries"]),
 
+  operation("get_lessons", "Read multiple lessons", "read", z.object({
+    ...BATCH,
+    fresh: FRESH,
+    lessonIds: z.array(LESSON_ID).min(1).max(20).describe("Lesson IDs in reading order."),
+    view: z.enum(["outline", "markdown"]).default("outline").describe("Outline or full lesson Markdown."),
+  }), async (client, input) => batchRead(input.lessonIds, input, async id =>
+    preview(id, lessonToMarkdown(await client.fetchLesson(id, { fresh: input.fresh }), { outline: input.view === "outline" }), input.maxCharsPerItem)
+  ), ["lessonIds"]),
+
+  operation("get_slides", "Read multiple slides", "read", z.object({
+    ...BATCH,
+    slideIds: z.array(SLIDE_ID).min(1).max(20).describe("Slide IDs in reading order."),
+  }), async (client, input) => batchRead(input.slideIds, input, async id =>
+    preview(id, slideToMarkdown(await client.fetchSlide(id)), input.maxCharsPerItem)
+  ), ["slideIds"]),
+
   operation("get_lesson", "Get lesson", "read", z.object({
+    ...DETAIL,
     includeContent: z.boolean().optional().default(true).describe(
       "Include slide content (default true); set false for compact slide-ID discovery."
     ),
     lessonId: LESSON_ID,
-  }), async (client, { includeContent, lessonId }) =>
-    projectLessonDetail(await client.fetchLesson(lessonId), { includeContent }), ["lessonId"]),
+  }), async (client, { includeContent, lessonId, fresh, includeCache }) => {
+    let cache: ReadInfo | undefined;
+    const lesson = await client.fetchLesson(lessonId, { fresh, onRead: info => { cache = info; } });
+    return { ...projectLessonDetail(lesson, { includeContent }), ...(includeCache && { cache }) };
+  }, ["lessonId"]),
 
   operation("list_lesson_files", "List lesson files", "read", z.object({ lessonId: LESSON_ID }),
     async (client, { lessonId }): Promise<LessonFile[]> => listLessonFiles(await client.fetchLesson(lessonId)), ["lessonId"]),
@@ -163,26 +217,62 @@ export const ED_OPERATIONS: readonly EdOperation[] = [
     projectSlide(await client.fetchSlide(slideId)), ["slideId"]),
 
   operation("list_threads", "List threads", "read", z.object(THREAD_LIST_SHAPE), async (client, input) =>
-    (await listThreads(client, threadSince(input))).map(projectThreadSummary), ["courseId"]),
+    threadResults(client, threadSince(input)), ["courseId"]),
 
   operation("search_threads", "Search threads", "read", z.object({
     ...THREAD_LIST_SHAPE,
+    maxSnippets: z.number().int().min(1).max(5).optional().describe("Request up to five non-overlapping matching excerpts per thread."),
+    rankByRelevance: z.boolean().optional().describe("Rank each returned page by phrase and title matches."),
+    includeSnippets: z.boolean().optional().describe("Add a short matching body or title excerpt, even with fields."),
     query: z.string().trim().min(1).describe("Words that must all appear (case-insensitive) in title or body."),
   }), async (client, input) =>
-    (await listThreads(client, threadSince(input))).map(projectThreadSummary), ["courseId", "query"]),
+    threadResults(client, threadSince(input)), ["courseId", "query"]),
+
+  operation("get_thread_stats", "Count matching threads", "read", z.object(THREAD_LIST_SHAPE)
+    .omit({ fields: true, includeMeta: true, limit: true, format: true, includeUrl: true })
+    .extend({
+      query: z.string().trim().min(1).optional().describe("Same title and body match as search_threads."),
+      groupBy: z.enum(["category", "type", "day"]).optional().describe("Count by category, type or UTC creation day."),
+      top: z.number().int().min(1).max(10).optional().describe("Most replied-to threads on this page."),
+      responseSample: z.number().int().min(1).max(20).optional().describe("Fetch up to this many questions to measure first reply times."),
+    }), async (client, input) => threadStats(client, threadSince(input)), ["courseId"]),
+
+  operation("get_threads", "Read multiple threads", "read", z.object({
+    fresh: FRESH,
+    ...REPLY_OPTIONS,
+    includeUrl: SOURCE,
+    threadIds: z.array(z.number().int().positive()).min(1).max(20).describe("Global IDs in order, deduplicated."),
+    view: z.enum(["markdown", "triage", "staff"]).default("markdown").describe("Markdown previews, triage summaries, or staff answers and comments only."),
+    ...BUDGET,
+    maxCharsPerThread: z.number().int().min(1).max(8000).default(1500).describe("Per Markdown preview, in UTF-16 units."),
+  }), getThreads, ["threadIds"]),
 
   operation("get_thread", "Get thread", "read", z.object({
+    ...DETAIL,
+    includeUrl: SOURCE,
     includeHtml: INCLUDE_HTML,
     threadId: z.number().int().positive().describe("Global thread ID (use get_course_thread for #N)."),
-  }), async (client, { includeHtml, threadId }) => projectThreadDetail(await client.fetchThread(threadId), { includeHtml }), ["threadId"]),
+  }), async (client, { includeHtml, fresh, includeUrl, includeCache, threadId }) => {
+    let cache: ReadInfo | undefined;
+    const options = { fresh, onRead: (info: ReadInfo) => { cache = info; } };
+    const thread = await client.fetchThread(threadId, options);
+    return { ...projectThreadDetail(thread, { includeHtml }), ...(includeCache && { cache }),
+      ...(includeUrl && { url: client.threadUrl(thread) }) };
+  }, ["threadId"]),
 
   operation("get_course_thread", "Get thread by course number", "read", z.object({
     courseId: COURSE_REFERENCE,
+    ...DETAIL,
+    includeUrl: SOURCE,
     includeHtml: INCLUDE_HTML,
     number: z.number().int().positive().describe("Course-local thread number (#N)."),
-  }), async (client, { courseId, includeHtml, number }) =>
-    projectThreadDetail(await client.fetchCourseThread(await resolveCourseId(client, courseId), number), { includeHtml }),
-  ["courseId", "number"]),
+  }), async (client, { includeHtml, fresh, includeUrl, includeCache, courseId, number }) => {
+    let cache: ReadInfo | undefined;
+    const options = { fresh, onRead: (info: ReadInfo) => { cache = info; } };
+    const thread = await client.fetchCourseThread(await resolveCourseId(client, courseId, options), number, options);
+    return { ...projectThreadDetail(thread, { includeHtml }), ...(includeCache && { cache }),
+      ...(includeUrl && { url: client.threadUrl(thread) }) };
+  }, ["courseId", "number"]),
 
   operation("list_activity", "List my activity", "read", z.object({
     courseId: COURSE_REFERENCE.optional().describe("Course ID or code to filter by; omit for all."),
@@ -192,6 +282,8 @@ export const ED_OPERATIONS: readonly EdOperation[] = [
     projectActivity(await listCurrentActivity(client, { courseId, filterType, limit })), ["courseId"]),
 
   operation("read_thread", "Read thread", "read", z.object({
+    fresh: FRESH,
+    ...REPLY_OPTIONS,
     courseId: COURSE_REFERENCE.optional(),
     number: z.number().int().positive().optional().describe("Course-local thread #N (requires courseId)."),
     threadId: z.number().int().positive().optional().describe("Global thread ID (instead of courseId + number)."),
@@ -200,22 +292,24 @@ export const ED_OPERATIONS: readonly EdOperation[] = [
       ? courseId !== undefined && number !== undefined
       : courseId === undefined && number === undefined,
     { message: "Provide either threadId, or both courseId and number." }
-  ), async (client, { courseId, number, threadId }): Promise<string> => {
+  ), async (client, { courseId, number, threadId, ...options }): Promise<string> => {
     // The schema refinement guarantees exactly one of the two lookup forms.
     const thread = courseId !== undefined && number !== undefined
-      ? await client.fetchCourseThread(await resolveCourseId(client, courseId), number)
-      : await client.fetchThread(threadId!);
-    return threadToMarkdown(thread);
+      ? await client.fetchCourseThread(await resolveCourseId(client, courseId, options), number, options)
+      : await client.fetchThread(threadId!, options);
+    const { text, omitted } = selectedMarkdown(thread, options);
+    return omitted ? text + "\n[Reply limit reached]\n" : text;
   }),
 
   operation("read_lesson", "Read lesson", "read", z.object({
+    fresh: FRESH,
     fromSlide: z.number().int().positive().optional().describe("First 1-based slide index to include."),
     lessonId: LESSON_ID,
     outline: z.boolean().optional().default(false).describe("Return outline and slide index without slide bodies."),
     toSlide: z.number().int().positive().optional().describe("Last 1-based slide index to include."),
-  }), async (client, { fromSlide, lessonId, outline, toSlide }): Promise<string> => {
+  }), async (client, { fresh, fromSlide, lessonId, outline, toSlide }): Promise<string> => {
     validateSlideRange({ fromSlide, toSlide });
-    return lessonToMarkdown(await client.fetchLesson(lessonId), { fromSlide, outline, toSlide });
+    return lessonToMarkdown(await client.fetchLesson(lessonId, { fresh }), { fromSlide, outline, toSlide });
   }, ["lessonId"]),
 
   operation("read_slide", "Read slide", "read", z.object({

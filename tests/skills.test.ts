@@ -19,6 +19,9 @@ describe("generated skill", () => {
 
     expect(markdown).toContain("edstem threads read");
     expect(markdown).toContain("get_course_thread");
+    expect(markdown).toContain("get_lessons");
+    expect(markdown).toContain("get_slides");
+    expect(markdown).toContain("meta.remainingIds");
     expect(markdown).toContain("mark_lessons_read");
     expect(markdown).toContain("--fields");
     expect(markdown).toContain("https://edstem.tuuhub.com/mcp");

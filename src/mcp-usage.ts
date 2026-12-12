@@ -13,6 +13,9 @@ Saved credentials include the Ed region. For environment tokens, set
 EDSTEM_REGION=au, us, or eu (defaults to au).
 Set EDSTEM_WIDGETS=1 to always expose interactive show_* tools, or 0 to disable them (default: auto-detect UI clients).
 
+EDSTEM_MCP_PROFILE selects full (default), minimal, student, research, or readonly.
+EDSTEM_MCP_MAX_TOKENS sets a conservative default for budgeted tools (512–1000000).
+
 MCP client configuration:
   {
     "mcpServers": {

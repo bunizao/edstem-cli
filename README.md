@@ -59,6 +59,62 @@ Ask in plain language, or run the command yourself:
 
 `UNIT` is the course ID or code as Ed shows it. Writes always show a plan and ask first.
 
+## Reviewing threads with MCP
+
+Call `list_threads` or `search_threads` with `includeMeta: true` to distinguish a complete search from one that stopped at a limit. For example, to find unread threads with a small response, pass
+
+```json
+{"courseId":100,"unread":true,"fields":["id","title"],"limit":20,"includeMeta":true}
+```
+
+The result contains `items` and `meta`. Only `stopReason: "end"` confirms completion from the requested offset. A full result set (`result_limit`) may have more matches. A capped scan (`scan_limit`) may have missed matches even if it returned zero items. To continue, pass `meta.nextCursor` as `cursor` with the same filters, course and credentials, omitting `offset`. Repeat until complete, even after an empty page. Relative dates keep their original cutoff. Ed uses live offsets, so changes during a scan can shift rows. Deduplicate by global ID. Calls without metadata, budget or cursor retain the original array response.
+
+On `search_threads`, set `includeSnippets: true` to add a matching excerpt from the body or title alongside the selected fields. This uses the list response without fetching individual threads.
+
+Use `hasStaffAnswer` on lists and searches to filter by Ed’s explicit staff answer flag. Unknown flags match neither value. For staff replies alone, pass `view: "staff"` to `get_threads`. This includes identifiable staff comments even under student replies. An empty preview means no staff replies could be identified.
+
+Pass the global IDs to `get_threads` in batches of up to 20.
+
+```json
+{"threadIds":[5001,5002],"view":"markdown","maxCharsPerThread":1500}
+```
+
+Duplicate IDs count once. Check `errors` for individual failures and use `read_thread` for any preview marked `truncated`. The preview limit is 1–8,000 UTF-16 units per thread (default 1,500). Use `view: "triage"` for titles, dates and staff reply indicators without message bodies.
+
+Set `maxChars` (512–1,000,000) on `list_threads`, `search_threads` or `get_threads` to cap the entire JSON payload in UTF-16 units, including escapes and metadata. This excludes the MCP transport envelope. Resume a limited list with `meta.nextCursor` or retry a batch with `meta.remainingIds`. If a single structured row cannot fit, reduce the fields or increase the budget.
+
+For counts only, use `get_thread_stats` with the same course and filters, an optional `query` and optional `groupBy` (`category` or `type`). Answered and unanswered counts cover questions only. Unread and staff-answered counts require explicit Ed flags. Each call counts up to ten pages of 100 threads. Add the counts from each continuation until `meta.complete` is true. A live forum can change between requests.
+
+### Reading controls
+
+- `get_lessons` and `get_slides` accept up to 20 IDs in `lessonIds` or `slideIds`. Lessons default to outlines. Use `view: "markdown"` for bodies. Both accept `maxCharsPerItem` and return per-ID errors and remaining IDs when limited.
+- Use `maxTokens` on these batches and the four thread list, search, batch and stats tools. The budget conservatively counts each UTF-8 byte of result JSON as one token. It can substantially underfill a model context. Set `EDSTEM_MCP_MAX_TOKENS` (512–1,000,000) as the server default. Explicit `maxTokens` overrides it. Both character and token limits apply if supplied.
+- Select individual metrics such as `metrics.replyCount`. Search supports `maxSnippets` (1–5) and `rankByRelevance` within each page. Cursors recheck the previous row to avoid replaying recent insertions. Restart a scan if the boundary disappears.
+- In `read_thread` and Markdown `get_threads`, select `include` sections from `post`, `answers`, `staffAnswers`, `endorsedAnswers` and `comments`. Use `prefer` (staff or endorsed) before `maxAnswers`. Nested and top-level comments share `maxComments`.
+- Stats support `groupBy: "day"` (UTC), `top` (1–10 threads by replies), and `responseSample` (1–20 extra detail reads). Mean first reply time uses the earliest top-level non-author response per measurable question. Samples are the first matching questions on each page.
+
+### Agent response formats
+
+Use `format: "compact"` for a list or search with one `columns` array and positional `rows`. Missing values become null. Nested metric fields share a metrics object. Set `includeUrl: true` to include regional links in thread results, batches or details. Custom API hosts have no inferred web URL.
+
+Use `fresh: true` on thread reads and individual or batched lesson reads to bypass cached content. `get_thread`, `get_course_thread` and `get_lesson` support `includeCache: true` to report the source and, when known, fetch time and age. Cursor scans already read live pages.
+
+Check `error.code` for `COURSE_AMBIGUOUS` (choose from candidates), `COURSE_NOT_FOUND`, `INVALID_CURSOR` (restart), `BUDGET_TOO_SMALL`, `AUTH_EXPIRED` or `RATE_LIMITED`. A retry hint applies only to the failed call. Avoid replaying writes.
+
+### MCP discovery
+
+Set `EDSTEM_MCP_PROFILE` before starting the server. The server registers only the selected tools. Existing permission and posting settings still apply.
+
+| Profile | Available tools |
+| --- | --- |
+| `full` (default) | All permitted tools |
+| `minimal` | List courses, list/search/read threads and list/read lessons |
+| `research` | Minimal plus batch reads, thread details, stats, modules, slides and attachments |
+| `student` | Research plus grades, activity, lesson details, quizzes, progress updates, submissions and supported widgets |
+| `readonly` | All read tools and supported widgets, no progress changes, submissions or posting |
+
+Minimal and research omit widgets. An unknown profile fails validation.
+
 ## Learn more
 
 - [Install and sign in](https://unicorn.tuuhub.com/docs/edstem/install)

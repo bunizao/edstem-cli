@@ -28,7 +28,11 @@ export interface ThreadListOptions extends ThreadFilterOptions {
 }
 
 export class EdInputError extends Error {
-  constructor(message: string) {
+  constructor(message: string, readonly guidance?: {
+    code: "COURSE_AMBIGUOUS" | "INVALID_CURSOR" | "BUDGET_TOO_SMALL";
+    suggestedTool?: string;
+    candidates?: { id: number; code: string; year: string; session: string }[];
+  }) {
     super(message);
     this.name = "EdInputError";
   }
@@ -580,7 +584,9 @@ function resolveCourseCode(reference: CourseReference, courses: Course[]): Cours
     const sorted = [...matches].sort((left, right) => left.id - right.id);
     throw new EdInputError(
       `Unit ${JSON.stringify(String(reference).trim())} is ambiguous. Matching units: ` +
-      `${sorted.map(formatCourseChoice).join(", ")}. Use a unit ID.`
+      `${sorted.map(formatCourseChoice).join(", ")}. Use a unit ID.`,
+      { code: "COURSE_AMBIGUOUS", suggestedTool: "list_courses",
+        candidates: sorted.map(({ id, code, year, session }) => ({ id, code, year, session })) }
     );
   }
 

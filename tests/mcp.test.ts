@@ -22,6 +22,34 @@ describe("stdio MCP adapter", () => {
     }
   });
 
+  it("isolates discovery caches and unregisters tools outside the selected profile", async () => {
+    const getClient = vi.fn(() => new EdClient({ token: "test" }));
+    const server = (profile: string) => createEdMcpServer({ canWrite: () => true, profile, getClient });
+    expect(() => server("typo")).toThrow();
+    const sizes = new Map<string, number>();
+    for (const profile of ["full", "minimal", "research", "student", "readonly", "full"]) {
+      const client = await connectServer(server(profile));
+      const { tools } = await client.listTools();
+      const names = tools.map(tool => tool.name);
+      sizes.set(profile, JSON.stringify(tools).length);
+      expect(names.includes("create_thread")).toBe(profile === "full");
+      expect(names.includes("get_thread_stats")).toBe(profile !== "minimal");
+      expect(names.includes("list_grades")).toBe(!["minimal", "research"].includes(profile));
+      expect(names.includes("submit_slide")).toBe(["student", "full"].includes(profile));
+      expect(names.includes("show_forum_catchup")).toBe(!["minimal", "research"].includes(profile));
+      if (profile === "minimal") {
+        expect(names).toHaveLength(6);
+        expect(client.getServerCapabilities()?.prompts).toBeUndefined();
+      }
+      if (profile === "readonly") {
+        await expect(client.callTool({ name: "submit_slide", arguments: { slideId: 1 } }))
+          .rejects.toThrow(/not found/);
+      }
+    }
+    expect(getClient).not.toHaveBeenCalled();
+    expect(sizes.get("minimal")!).toBeLessThan(sizes.get("full")! / 2);
+  });
+
   it("exposes compact thread lists through the shared Ed modules", async () => {
     const fetch = vi.fn<FetchLike>().mockResolvedValue(
       new Response(JSON.stringify(fixture("course_threads")), { status: 200 })
@@ -37,6 +65,242 @@ describe("stdio MCP adapter", () => {
     expect(payload[0]).not.toHaveProperty("content");
     expect(payload[0]).not.toHaveProperty("document");
     expect(JSON.stringify(result)).not.toContain("\n  ");
+  });
+
+  it("keeps explicitly selected fields and filters unread threads before projection", async () => {
+    const fetch = vi.fn<FetchLike>().mockImplementation(async () => Response.json({ threads: [
+      { id: 1, course_id: 100, title: "Seen", is_seen: true },
+      { id: 2, course_id: 100, title: "Unread", is_seen: false },
+    ] }));
+    const client = await connect(new EdClient({ fetch, token: "test-token" }));
+    const args = { courseId: 100, unread: true, fields: ["id", "courseId"] };
+    const items = [{ id: 2, courseId: 100 }];
+    expect(parseToolResult(await client.callTool({ name: "list_threads", arguments: args }))).toEqual(items);
+    expect(parseToolResult(await client.callTool({
+      name: "list_threads", arguments: { ...args, includeMeta: true },
+    }))).toEqual({ items, meta: { returned: 1, complete: true, stopReason: "end" } });
+    expect(parseToolResult(await client.callTool({
+      name: "list_threads", arguments: { ...args, includeMeta: true, limit: 1 },
+    }))).toMatchObject({ meta: { complete: false, stopReason: "result_limit" } });
+  });
+
+  it("resumes at the raw position after sparse matches and rejects changed queries", async () => {
+    const rows = ["a", "hit", "b", "hit"].map((title, id) => ({ id: id + 1, title }));
+    const fetch = vi.fn<FetchLike>().mockImplementation(async url => Response.json({
+      threads: rows.slice(Number(new URL(String(url)).searchParams.get("offset"))),
+    }));
+    const client = await connect(new EdClient({ fetch, token: "test-token" }));
+    const search = (args: Record<string, unknown>) => client.callTool({
+      name: "search_threads", arguments: { courseId: 100, query: "hit", fields: ["id"], ...args },
+    });
+    const first = parseToolResult(await search({ includeMeta: true, limit: 1 })) as { meta: { nextCursor: string } };
+    expect(first).toMatchObject({ items: [{ id: 2 }] });
+    const cursor = first.meta.nextCursor;
+    expect(parseToolResult(await search({ cursor }))).toMatchObject({ items: [{ id: 4 }], meta: { complete: true } });
+    for (const args of [{ cursor, offset: 2 }, { cursor, query: "other" }, { cursor: "1" + cursor }]) {
+      expect((await search(args)).isError).toBe(true);
+    }
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
+
+  it("distinguishes a capped empty search from an exhaustive miss", async () => {
+    const fetch = vi.fn<FetchLike>().mockImplementation(async () => Response.json({
+      threads: Array.from({ length: 100 }, (_, id) => ({ id: id + 1, title: "Other" })),
+    }));
+    const client = await connect(new EdClient({ fetch, token: "test-token" }));
+    const result = await client.callTool({
+      name: "search_threads", arguments: { courseId: 100, query: "needle", includeMeta: true },
+    });
+    expect(parseToolResult(result)).toEqual({
+      items: [], meta: { returned: 0, complete: false, stopReason: "scan_limit", nextCursor: expect.stringMatching(/^1000\./) },
+    });
+  });
+
+  it("distinguishes rate limits from invalid continuation requests", async () => {
+    const fetch = vi.fn<FetchLike>().mockResolvedValue(Response.json({}, { status: 429 }));
+    const client = await connect(new EdClient({ fetch, token: "fixture", maxRetries: 0 }));
+    const invalid = await client.callTool({ name: "list_threads", arguments: { courseId: 10, cursor: "bad" } });
+    expect(parseToolResult(invalid)).toMatchObject({ error: { code: "INVALID_CURSOR", retryable: false } });
+    const limited = await client.callTool({ name: "get_thread", arguments: { threadId: 1 } });
+    expect(parseToolResult(limited)).toMatchObject({ error: { code: "RATE_LIMITED", retryable: true } });
+  });
+
+  it("applies a configurable server budget with per-call overrides", async () => {
+    const fetch = vi.fn<FetchLike>().mockImplementation(async () => Response.json({
+      slide: { title: "A".repeat(800) },
+    }));
+    const client = await connectServer(createEdMcpServer({
+      canWrite: () => false, getClient: () => new EdClient({ fetch, token: "fixture" }), defaultMaxTokens: "512",
+    }));
+    for (const maxTokens of [undefined, 2000]) {
+      const result = await client.callTool({ name: "get_slides", arguments: { slideIds: [1], maxTokens } });
+      expect(parseToolResult(result)).toMatchObject({ items: [{ truncated: !maxTokens }] });
+    }
+  });
+
+  it("budgets the serialized page and resumes at the first omitted match", async () => {
+    const threads = [1, 2, 3].map(id => ({ id, title: '"'.repeat(130) }));
+    const fetch = vi.fn<FetchLike>().mockImplementation(async url => Response.json({
+      threads: threads.slice(Number(new URL(String(url)).searchParams.get("offset"))),
+    }));
+    const client = await connect(new EdClient({ fetch, token: "test-token" }));
+    const result = parseToolResult(await client.callTool({
+      name: "list_threads", arguments: { courseId: 100, fields: ["id", "title"], maxChars: 512 },
+    })) as { meta: { nextCursor: string } };
+    expect(JSON.stringify(result).length).toBeLessThanOrEqual(512);
+    expect(result).toMatchObject({ items: [{ id: 1 }], meta: { stopReason: "budget_limit" } });
+    expect(parseToolResult(await client.callTool({
+      name: "list_threads", arguments: { courseId: 100, fields: ["id"], cursor: result.meta.nextCursor },
+    }))).toMatchObject({ items: [{ id: 2 }, { id: 3 }] });
+  });
+
+  it("fits escaped previews and remaining IDs in a single batch budget", async () => {
+    const fetch = vi.fn<FetchLike>().mockImplementation(async () => Response.json({
+      thread: { id: 1, title: '🌱"'.repeat(400) },
+    }));
+    const client = await connect(new EdClient({ fetch, token: "test-token" }));
+    const result = parseToolResult(await client.callTool({
+      name: "get_threads", arguments: { threadIds: [1, 2], maxChars: 512 },
+    }));
+    expect(JSON.stringify(result).length).toBeLessThanOrEqual(512);
+    expect(result).toMatchObject({ items: [{ id: 1, truncated: true }], meta: { remainingIds: [2] } });
+    expect(JSON.stringify(result)).not.toMatch(/\\ud83c/i);
+  });
+
+  it("counts questions separately from posts and groups filtered results without thread bodies", async () => {
+    const fetch = vi.fn<FetchLike>().mockResolvedValue(Response.json({ threads: [
+      { id: 1, type: "question", category: "Exam", title: "Week 1", is_seen: false },
+      { id: 2, type: "question", category: "Exam", title: "Week 2", is_answered: true, is_staff_answered: true },
+      { id: 3, type: "post", category: "__proto__", title: "Week 3" },
+      { id: 4, type: "question", category: "Other", title: "Excluded" },
+    ] }));
+    const client = await connect(new EdClient({ fetch, token: "test-token" }));
+    const result = await client.callTool({
+      name: "get_thread_stats", arguments: { courseId: 100, query: "week", groupBy: "category" },
+    });
+    expect(parseToolResult(result)).toEqual({
+      total: 3, questions: 2, answered: 1, unanswered: 1, unread: 1, staffAnswered: 1,
+      groupBy: "category", groups: { Exam: 2, ["__proto__"]: 1 }, meta: { complete: true, stopReason: "end" },
+    });
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it("continues capped stats without counting the first page twice", async () => {
+    const fetch = vi.fn<FetchLike>().mockImplementation(async url => {
+      const offset = Number(new URL(String(url)).searchParams.get("offset"));
+      return Response.json({ threads: Array.from({ length: Math.min(100, 1001 - offset) },
+        (_, index) => ({ id: offset + index + 1, type: "post" })) });
+    });
+    const client = await connect(new EdClient({ fetch, token: "test-token" }));
+    const stats = async (cursor?: string) => parseToolResult(await client.callTool({
+      name: "get_thread_stats", arguments: { courseId: 100, cursor },
+    })) as { total: number; meta: { nextCursor?: string } };
+    const first = await stats();
+    expect(first).toMatchObject({ total: 1000, meta: { complete: false, nextCursor: expect.any(String) } });
+    expect(await stats(first.meta.nextCursor)).toMatchObject({ total: 1, meta: { complete: true } });
+  });
+
+  it("batches unique IDs in order, caps Markdown and isolates missing threads", async () => {
+    const fetch = vi.fn<FetchLike>().mockImplementation(async url => {
+      const id = Number(String(url).split("/").pop());
+      if (id === 9) return Response.json({ message: "internal detail" }, { status: 404 });
+      return Response.json({ thread: { id, title: "Long preview", course_id: 100, number: id } });
+    });
+    const client = await connect(new EdClient({ fetch, token: "test-token" }));
+    const result = await client.callTool({
+      name: "get_threads", arguments: { threadIds: [3, 9, 3, 1], maxCharsPerThread: 5 },
+    });
+    expect(parseToolResult(result)).toEqual({
+      items: [3, 1].map(id => ({ id, markdown: expect.stringMatching(/^.{5}$/s), truncated: true })),
+      errors: [{ id: 9, error: "api", status: 404 }],
+      meta: { requested: 3, succeeded: 2, failed: 1 },
+    });
+    expect(fetch).toHaveBeenCalledTimes(3);
+  });
+
+  it("bounds concurrent reads and keeps input order when responses arrive out of order", async () => {
+    let active = 0;
+    let peak = 0;
+    let releaseFirst!: () => void;
+    const first = new Promise<void>(resolve => { releaseFirst = resolve; });
+    const fetch = vi.fn<FetchLike>().mockImplementation(async url => {
+      const id = Number(String(url).split("/").pop());
+      peak = Math.max(peak, ++active);
+      if (id === 1) await first;
+      else await Promise.resolve();
+      if (id === 5) releaseFirst();
+      active--;
+      return Response.json({ thread: { id, number: id, course_id: 100, title: "Preview" } });
+    });
+    const client = await connect(new EdClient({ fetch, token: "test-token" }));
+    const threadIds = [1, 2, 3, 4, 5, 6];
+    const result = await client.callTool({ name: "get_threads", arguments: { threadIds } });
+    expect(peak).toBe(4);
+    expect(parseToolResult(result)).toMatchObject({ items: threadIds.map(id => ({ id, truncated: false })) });
+  });
+
+  it("filters explicit staff answer flags and excludes unknown values", async () => {
+    const fetch = vi.fn<FetchLike>().mockImplementation(async () => Response.json({ threads: [
+      { id: 1, is_staff_answered: true }, { id: 2, is_staff_answered: false }, { id: 3 },
+    ] }));
+    const client = await connect(new EdClient({ fetch, token: "test-token" }));
+    for (const hasStaffAnswer of [true, false]) {
+      const result = await client.callTool({
+        name: "list_threads", arguments: { courseId: 100, hasStaffAnswer, fields: ["id"] },
+      });
+      expect(parseToolResult(result)).toEqual([{ id: hasStaffAnswer ? 1 : 2 }]);
+    }
+  });
+
+  it("includes nested staff replies without quoting student messages or exposing names", async () => {
+    const data = fixture("thread_detail") as { thread: { comments: Array<{ comments: unknown[] }> } };
+    data.thread.comments[0]!.comments.push({ id: 99, type: "comment", user_id: 67890, document: "Follow up" });
+    const fetch = vi.fn<FetchLike>().mockResolvedValue(Response.json(data));
+    const client = await connect(new EdClient({ fetch, token: "test-token" }));
+    const result = await client.callTool({ name: "get_threads", arguments: { threadIds: [5001], view: "staff" } });
+    const text = JSON.stringify(parseToolResult(result));
+    expect(text).toContain("Use brew");
+    expect(text).toContain("Follow up");
+    expect(text).not.toMatch(/macOS|Bob TA|Thanks|same question/);
+  });
+
+  it("reports staff replies in triage without sending thread bodies", async () => {
+    const fetch = vi.fn<FetchLike>().mockResolvedValue(Response.json(fixture("thread_detail")));
+    const client = await connect(new EdClient({ fetch, token: "test-token" }));
+    const payload = parseToolResult(await client.callTool({
+      name: "get_threads", arguments: { threadIds: [5001], view: "triage" },
+    }));
+    expect(payload).toMatchObject({ items: [{ id: 5001, endorsement: { hasStaffAnswer: true } }] });
+    expect(JSON.stringify(payload)).not.toContain("macOS");
+  });
+
+  it("rejects excessive batches and private fields before fetching, and propagates auth errors", async () => {
+    const fetch = vi.fn<FetchLike>().mockResolvedValue(Response.json({}, { status: 401 }));
+    const client = await connect(new EdClient({ fetch, token: "test-token" }));
+    for (const [name, args] of [
+      ["get_threads", { threadIds: Array(21).fill(1) }],
+      ["list_threads", { courseId: 100, fields: ["document"] }],
+    ] as const) {
+      expect((await client.callTool({ name, arguments: args })).isError).toBe(true);
+    }
+    expect(fetch).not.toHaveBeenCalled();
+    expect((await client.callTool({ name: "get_threads", arguments: { threadIds: [1] } })).isError).toBe(true);
+  });
+
+  it("extracts bounded search snippets from summaries without detail requests", async () => {
+    const fetch = vi.fn<FetchLike>().mockResolvedValue(Response.json({ threads: [
+      { id: 1, title: "Exam", document: "x".repeat(300) + " Exam date " + "y".repeat(300) },
+      { id: 2, title: "EXAM date", document: "" },
+    ] }));
+    const client = await connect(new EdClient({ fetch, token: "test-token" }));
+    const result = await client.callTool({
+      name: "search_threads", arguments: { courseId: 100, query: "exam", includeSnippets: true, fields: ["id"] },
+    });
+    expect(parseToolResult(result)).toEqual([
+      { id: 1, snippet: { source: "body", text: expect.stringMatching(/^….{0,60}Exam date.{0,140}…$/) } },
+      { id: 2, snippet: { source: "title", text: "EXAM date" } },
+    ]);
+    expect(fetch).toHaveBeenCalledTimes(1);
   });
 
   it("searches threads client-side across the title and body", async () => {
@@ -197,7 +461,8 @@ describe("stdio MCP adapter", () => {
     expect(text).toContain("courseId=FIT2014");
     expect(text).toContain("answered=false");
     expect(text).toContain("limit=5");
-    expect(text).toContain("get_thread");
+    expect(text).toContain("get_threads");
+    expect(text).toContain("includeMeta=true");
   });
 
   it("resolves a course code inside one MCP tool call", async () => {
@@ -296,7 +561,9 @@ describe("stdio MCP adapter", () => {
 
     expect(result.isError).toBe(true);
     expect(parseToolResult(result)).toMatchObject({
-      error: { message: expect.stringContaining("is ambiguous"), type: "INVALID_ARGUMENT" },
+      error: { message: expect.stringContaining("is ambiguous"), type: "INVALID_ARGUMENT",
+        code: "COURSE_AMBIGUOUS", suggestedTool: "list_courses", retryable: false,
+        candidates: expect.arrayContaining([expect.objectContaining({ id: 101 })]) },
     });
     expect(fetch).toHaveBeenCalledOnce();
   });
