@@ -47,11 +47,22 @@ export async function listThreads(client: EdClient, options: ThreadListOptions):
   assertNonNegative(offset, "--offset");
   const courseId = await resolveCourseId(client, options.courseId);
   if (!hasThreadFilters(options)) {
-    return client.fetchThreads(courseId, {
-      limit: Math.min(options.limit, 100),
-      offset,
-      sort: options.sort,
-    });
+    if (options.limit <= 100) {
+      return client.fetchThreads(courseId, { limit: options.limit, offset, sort: options.sort });
+    }
+
+    const threads: Thread[] = [];
+    while (threads.length < options.limit) {
+      const page = await client.fetchThreads(courseId, {
+        fresh: true,
+        limit: Math.min(options.limit - threads.length, 100),
+        offset: offset + threads.length,
+        sort: options.sort,
+      });
+      if (page.length === 0) break;
+      threads.push(...page);
+    }
+    return threads.slice(0, options.limit);
   }
 
   const requestSize = 100;
