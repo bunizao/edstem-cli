@@ -1,3 +1,4 @@
+import { ED_REGIONS } from "./regions.js";
 import type { RawThreadFilter } from "./filter.js";
 import type {
   Comment,
@@ -697,6 +698,13 @@ export class EdClient {
     const payload: RawThreadsPagePayload = { rawThreads, rawUsers };
     await this.setReadCache("threads", cacheKey, payload, this.readCacheTtls.threads, gen, extGen);
     return { ...payload, fromCache: false };
+  }
+
+  threadUrl(thread: Thread): string | undefined {
+    const region = Object.entries(ED_REGIONS).find(([, value]) => value.apiBaseUrl === this.apiBaseUrl)?.[0];
+    return region && thread.courseId && thread.id
+      ? `https://edstem.org/${region}/courses/${thread.courseId}/discussion/${thread.id}`
+      : undefined;
   }
 
   /** Bind continuation positions to this Ed token and region without storing server state. */

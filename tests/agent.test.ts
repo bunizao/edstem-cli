@@ -82,4 +82,17 @@ describe("agent reads", () => {
     expect(JSON.stringify(batch)).toContain("Student answer");
     expect(JSON.stringify(batch)).not.toMatch(/Post body|Staff answer|Nested reply/);
   });
+
+  it("keeps compact columns aligned across optional values and regional source links", async () => {
+    const { run } = setup(() => ({ threads: [
+      { id: 10, number: 1, course_id: 42 }, { id: 11, number: 2, course_id: 42, subcategory: "Lab" },
+    ] }));
+    expect(await run("list_threads", { courseId: 42, fields: ["id", "subcategory"], format: "compact",
+      includeUrl: true, maxChars: 512 })).toMatchObject({
+      columns: ["id", "subcategory", "url"], rows: [
+        [10, null, "https://edstem.org/au/courses/42/discussion/10"],
+        [11, "Lab", "https://edstem.org/au/courses/42/discussion/11"],
+      ],
+    });
+  });
 });

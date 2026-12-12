@@ -52,6 +52,8 @@ function selectFields(thread: Thread, fields?: readonly string[]) {
 
 export async function threadResults(client: EdClient, options: ScanOptions & {
   fields?: readonly string[];
+  includeUrl?: boolean;
+  format?: "objects" | "compact";
   maxChars?: number;
   maxTokens?: number;
   includeMeta?: boolean;
@@ -64,6 +66,7 @@ export async function threadResults(client: EdClient, options: ScanOptions & {
   const query = options.query?.toLowerCase();
   const entries = threads.map(thread => {
     const item = selectFields(thread, options.fields);
+    if (options.includeUrl) item.url = client.threadUrl(thread);
     if (query && (options.includeSnippets || options.maxSnippets)) {
       const hits = searchSnippets(thread.title, thread.document, query, options.maxSnippets ?? 1);
       if (options.maxSnippets) item.snippets = hits;
@@ -80,10 +83,16 @@ export async function threadResults(client: EdClient, options: ScanOptions & {
   // Rank only the consumed prefix so cursors stay in upstream order.
   const render = (count: number) => entries.slice(0, count).sort((a, b) => b.score - a.score).map(row => row.item);
   const items = render(entries.length);
-  if (!scan) return items;
+  const encode = (values: Record<string, unknown>[]) => {
+    if (options.format !== "compact") return { items: values };
+    const requested = options.fields?.map(key => key.split(".")[0]!);
+    const columns = [...new Set([...(requested ?? []), ...values.flatMap(value => Object.keys(value))])];
+    return { columns, rows: values.map(value => columns.map(key => value[key] ?? null)) };
+  };
+  if (!scan) return options.format === "compact" ? encode(items) : items;
   const { stopReason } = scan;
   const complete = stopReason === "end";
-  const result = { items, meta: { returned: items.length, complete, stopReason,
+  const result = { ...encode(items), meta: { returned: items.length, complete, stopReason,
     ...(!complete && { nextCursor: await scan.cursorAt(scan.offset) }) } };
   if (fits(result, options)) return result;
   let low = 1, high = items.length - 1;
@@ -91,7 +100,7 @@ export async function threadResults(client: EdClient, options: ScanOptions & {
   while (low <= high) {
     const count = Math.floor((low + high) / 2);
     const nextCursor = await scan.cursorAt(scan.rows[count]!.offset);
-    const page = { items: render(count), meta: {
+    const page = { ...encode(render(count)), meta: {
       returned: count, complete: false, stopReason: "budget_limit", nextCursor,
     } };
     if (fits(page, options)) {
@@ -219,6 +228,7 @@ function staffMarkdown(thread: Thread): string {
 
 export async function getThreads(client: EdClient, options: ReplyOptions & {
   threadIds: number[];
+  includeUrl?: boolean;
   view: "triage" | "markdown" | "staff";
   maxCharsPerThread: number;
   maxChars?: number;
@@ -226,13 +236,14 @@ export async function getThreads(client: EdClient, options: ReplyOptions & {
 }) {
   return batchRead(options.threadIds, options, async id => {
     const thread = await client.fetchThread(id);
+    const source = options.includeUrl ? { url: client.threadUrl(thread) } : {};
     if (options.view === "triage") {
-      return { id, number: thread.number, courseId: thread.courseId, title: thread.title,
+      return { id, ...source, number: thread.number, courseId: thread.courseId, title: thread.title,
         createdAt: thread.createdAt, endorsement: projectEndorsement(thread) };
     }
-    if (options.view === "staff") return preview(id, staffMarkdown(thread), options.maxCharsPerThread);
+    if (options.view === "staff") return { ...source, ...preview(id, staffMarkdown(thread), options.maxCharsPerThread) };
     const { text, omitted } = selectedMarkdown(thread, options);
-    const result = preview(id, text, options.maxCharsPerThread);
+    const result = { ...source, ...preview(id, text, options.maxCharsPerThread) };
     if (omitted) result.truncated = true;
     return result;
   });

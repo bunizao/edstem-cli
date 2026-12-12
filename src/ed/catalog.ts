@@ -62,7 +62,10 @@ const REPLY_OPTIONS = {
   maxAnswers: z.number().int().nonnegative().optional().describe("Maximum answers in Markdown."),
   maxComments: z.number().int().nonnegative().optional().describe("Shared Markdown comment limit including nested replies."),
 };
+const SOURCE = z.boolean().optional().describe("Include a regional Ed discussion URL when known.");
 const THREAD_LIST_SHAPE = {
+  includeUrl: SOURCE,
+  format: z.enum(["objects", "compact"]).optional().describe("Compact returns columns and positional rows."),
   ...BUDGET,
   hasStaffAnswer: z.boolean().optional().describe("Filter by Ed's staff answer flag. Unknown flags match neither value."),
   unread: z.boolean().optional().describe("True for unseen threads only."),
@@ -215,7 +218,7 @@ export const ED_OPERATIONS: readonly EdOperation[] = [
     threadResults(client, threadSince(input)), ["courseId", "query"]),
 
   operation("get_thread_stats", "Count matching threads", "read", z.object(THREAD_LIST_SHAPE)
-    .omit({ fields: true, includeMeta: true, limit: true })
+    .omit({ fields: true, includeMeta: true, limit: true, format: true, includeUrl: true })
     .extend({
       query: z.string().trim().min(1).optional().describe("Same title and body match as search_threads."),
       groupBy: z.enum(["category", "type", "day"]).optional().describe("Count by category, type or UTC creation day."),
@@ -225,6 +228,7 @@ export const ED_OPERATIONS: readonly EdOperation[] = [
 
   operation("get_threads", "Read multiple threads", "read", z.object({
     ...REPLY_OPTIONS,
+    includeUrl: SOURCE,
     threadIds: z.array(z.number().int().positive()).min(1).max(20).describe("Global thread IDs, duplicates read once in first-seen order."),
     view: z.enum(["markdown", "triage", "staff"]).default("markdown").describe("Markdown previews, triage summaries, or staff answers and comments only."),
     ...BUDGET,
