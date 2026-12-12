@@ -131,6 +131,22 @@ describe("stdio MCP adapter", () => {
     expect((await client.callTool({ name: "get_threads", arguments: { threadIds: [1] } })).isError).toBe(true);
   });
 
+  it("extracts bounded search snippets from summaries without detail requests", async () => {
+    const fetch = vi.fn<FetchLike>().mockResolvedValue(Response.json({ threads: [
+      { id: 1, title: "Exam", document: "x".repeat(300) + " Exam date " + "y".repeat(300) },
+      { id: 2, title: "EXAM date", document: "" },
+    ] }));
+    const client = await connect(new EdClient({ fetch, token: "test-token" }));
+    const result = await client.callTool({
+      name: "search_threads", arguments: { courseId: 100, query: "exam", includeSnippets: true, fields: ["id"] },
+    });
+    expect(parseToolResult(result)).toEqual([
+      { id: 1, snippet: { source: "body", text: expect.stringMatching(/^….{0,60}Exam date.{0,140}…$/) } },
+      { id: 2, snippet: { source: "title", text: "EXAM date" } },
+    ]);
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
   it("searches threads client-side across the title and body", async () => {
     const fetch = vi.fn<FetchLike>().mockResolvedValue(
       new Response(JSON.stringify(fixture("course_threads")), { status: 200 })

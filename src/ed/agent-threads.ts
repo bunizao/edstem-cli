@@ -8,16 +8,37 @@ export const summaryFields = [
   "createdAt", "updatedAt", "metrics", "flags",
 ] as const;
 
+function searchSnippet(title: string, body: string, query: string) {
+  const words = query.toLowerCase().split(/\s+/).filter(Boolean);
+  for (const [source, value] of [["body", body], ["title", title]] as const) {
+    const text = value.replace(/\s+/g, " ");
+    const lower = text.toLowerCase();
+    const match = words.map(word => lower.indexOf(word)).find(index => index >= 0);
+    if (match === undefined) continue;
+    let start = Math.max(0, match - 60);
+    if (/[\uDC00-\uDFFF]/.test(text.charAt(start))) start--;
+    let end = Math.min(text.length, start + 200);
+    if (/[\uD800-\uDBFF]/.test(text.charAt(end - 1))) end--;
+    return { source, text: (start ? "…" : "") + text.slice(start, end) + (end < text.length ? "…" : "") };
+  }
+}
+
 export async function threadResults(client: EdClient, options: ThreadListOptions & {
   fields?: readonly string[];
   includeMeta?: boolean;
+  includeSnippets?: boolean;
 }) {
   let capped = false;
   const threads = await listThreads(client, { ...options, onIncomplete: () => { capped = true; } });
   const items = threads.map(thread => {
     const summary = projectThreadSummary(thread);
-    if (!options.fields) return summary;
-    return Object.fromEntries(options.fields.filter(key => Object.hasOwn(summary, key)).map(key => [key, summary[key]]));
+    const item = options.fields
+      ? Object.fromEntries(options.fields.filter(key => Object.hasOwn(summary, key)).map(key => [key, summary[key]]))
+      : summary;
+    if (options.includeSnippets && options.query) {
+      item.snippet = searchSnippet(thread.title, thread.document, options.query);
+    }
+    return item;
   });
   if (!options.includeMeta) return items;
   // A full page doesn't prove there is another match. Don't invent a next offset

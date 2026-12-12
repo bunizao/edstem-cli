@@ -69,6 +69,8 @@ Call `list_threads` or `search_threads` with `includeMeta: true` to distinguish 
 
 The result contains `items` and `meta`. Only `stopReason: "end"` confirms completion from the requested offset. A full result set (`result_limit`) may have more matches. A capped scan (`scan_limit`) may have missed matches even if it returned zero items. The offset counts unfiltered threads. Omitting `includeMeta` keeps the original array response.
 
+On `search_threads`, set `includeSnippets: true` to add a matching excerpt from the body or title alongside the selected fields. This uses the list response without fetching individual threads.
+
 Pass the global IDs to `get_threads` in batches of up to 20.
 
 ```json
