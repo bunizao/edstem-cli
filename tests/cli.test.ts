@@ -184,6 +184,25 @@ describe("CLI", () => {
     expect(dry.fetch).not.toHaveBeenCalled();
   });
 
+  it("fills an unfiltered limit of 250 across multiple pages", async () => {
+    const test = makeRuntime();
+    const threads = Array.from({ length: 300 }, (_, index) => ({ id: index + 1, number: index + 1 }));
+    test.fetch.mockImplementation(async (input) => {
+      const url = new URL(String(input));
+      const offset = Number(url.searchParams.get("offset"));
+      const limit = Math.min(Number(url.searchParams.get("limit")), 100);
+      return Response.json({ threads: threads.slice(offset, offset + limit) });
+    });
+
+    expect(await run(["node", "edstem", "threads", "100", "--limit", "250", "--json"], test.runtime)).toBe(0);
+    const result = JSON.parse(test.stdout.join("")) as Array<{ id: number }>;
+    expect(result.map(({ id }) => id)).toEqual(threads.slice(0, 250).map(({ id }) => id));
+    expect(test.fetch.mock.calls.map(([input]) => {
+      const { searchParams } = new URL(String(input));
+      return [searchParams.get("offset"), searchParams.get("limit")];
+    })).toEqual([["0", "100"], ["100", "100"], ["200", "50"]]);
+  });
+
   it("pages past seen threads to fill an unread listing", async () => {
     const test = makeRuntime();
     test.fetch.mockImplementation(async (input) => {
