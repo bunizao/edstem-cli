@@ -85,6 +85,14 @@ Set `maxChars` (512–1,000,000) on `list_threads`, `search_threads` or `get_thr
 
 For counts only, use `get_thread_stats` with the same course and filters, an optional `query` and optional `groupBy` (`category` or `type`). Answered and unanswered counts cover questions only. Unread and staff-answered counts require explicit Ed flags. Each call counts up to ten pages of 100 threads. Add the counts from each continuation until `meta.complete` is true. A live forum can change between requests.
 
+### Reading controls
+
+- `get_lessons` and `get_slides` accept up to 20 IDs in `lessonIds` or `slideIds`. Lessons default to outlines. Use `view: "markdown"` for bodies. Both accept `maxCharsPerItem` and return per-ID errors and remaining IDs when limited.
+- Use `maxTokens` on these batches and the four thread list, search, batch and stats tools. The budget conservatively counts each UTF-8 byte of result JSON as one token. It can substantially underfill a model context. Set `EDSTEM_MCP_MAX_TOKENS` (512–1,000,000) as the server default. Explicit `maxTokens` overrides it. Both character and token limits apply if supplied.
+- Select individual metrics such as `metrics.replyCount`. Search supports `maxSnippets` (1–5) and `rankByRelevance` within each page. Cursors recheck the previous row to avoid replaying recent insertions. Restart a scan if the boundary disappears.
+- In `read_thread` and Markdown `get_threads`, select `include` sections from `post`, `answers`, `staffAnswers`, `endorsedAnswers` and `comments`. Use `prefer` (staff or endorsed) before `maxAnswers`. Nested and top-level comments share `maxComments`.
+- Stats support `groupBy: "day"` (UTC), `top` (1–10 threads by replies), and `responseSample` (1–20 extra detail reads). Mean first reply time uses the earliest top-level non-author response per measurable question. Samples are the first matching questions on each page.
+
 ## Learn more
 
 - [Install and sign in](https://unicorn.tuuhub.com/docs/edstem/install)

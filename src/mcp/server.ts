@@ -97,7 +97,10 @@ export interface McpToolContext {
   };
 }
 
+const BUDGET_TOOLS = new Set(["list_threads", "search_threads", "get_thread_stats", "get_threads", "get_lessons", "get_slides"]);
+
 export interface EdMcpRuntime {
+  defaultMaxTokens?: string;
   authErrorExtra?: (context: McpToolContext) => Record<string, unknown>;
   /** Gate for tools that publish content to a course; defaults to canWrite. */
   canPost?: (context: McpToolContext) => boolean;
@@ -271,6 +274,9 @@ function memoizeToolsList(
 }
 
 export function createEdMcpServer(runtime: EdMcpRuntime): McpServer {
+  const defaultMaxTokens = runtime.defaultMaxTokens
+    ? z.coerce.number().int().min(512).max(1_000_000).parse(runtime.defaultMaxTokens)
+    : undefined;
   const widgetsMode: boolean | "auto" = runtime.widgets ?? true;
   const registerWidgetTools = widgetsMode !== false;
   const server = new McpServer(
@@ -282,7 +288,9 @@ export function createEdMcpServer(runtime: EdMcpRuntime): McpServer {
   for (const spec of OPERATION_SPECS) {
     const { config, isEmpty, isFileOp, mode, operation } = spec;
     const call = (input: Record<string, unknown>, extra: McpToolContext) => runTool(runtime, extra, mode, async (client) => {
-      const result = await operation.run(client, input);
+      const args = defaultMaxTokens && BUDGET_TOOLS.has(operation.name) && input.maxTokens === undefined
+        ? { ...input, maxTokens: defaultMaxTokens } : input;
+      const result = await operation.run(client, args);
       if (typeof result === "string") return textResult(result);
       if (isFileOp) return fileLinksResult(result as LessonFile[]);
       return compactMcpPayload(operation.name, input, result);

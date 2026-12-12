@@ -72,6 +72,7 @@ function getSharedUserReadCache(
 
 function buildRemoteAdapter(runtime: Runtime, cache: RuntimeClientCache): EdMcpRuntime {
   return {
+    defaultMaxTokens: runtime.config.defaultMaxTokens,
     authErrorExtra: () => ({
       reconnect_url: new URL("/reconnect", runtime.config.publicBaseUrl).toString(),
     }),
