@@ -1,6 +1,6 @@
 import { EdApiError, EdAuthExpiredError, type EdClient } from "./client.js";
 import { scanThreads, type ScanOptions } from "./thread-scan.js";
-import { listThreads } from "./operations.js";
+import { EdInputError, listThreads } from "./operations.js";
 import type { Comment, Thread } from "./models.js";
 import { isStaff, projectEndorsement, projectThreadSummary } from "./projections.js";
 import { renderEdText, threadToMarkdown } from "../markdown.js";
@@ -27,10 +27,11 @@ function searchSnippet(title: string, body: string, query: string) {
 
 export async function threadResults(client: EdClient, options: ScanOptions & {
   fields?: readonly string[];
+  maxChars?: number;
   includeMeta?: boolean;
   includeSnippets?: boolean;
 }) {
-  const scan = options.includeMeta || options.cursor ? await scanThreads(client, options) : undefined;
+  const scan = options.includeMeta || options.cursor || options.maxChars ? await scanThreads(client, options) : undefined;
   const threads = scan ? scan.rows.map(row => row.thread) : await listThreads(client, options);
   const items = threads.map(thread => {
     const summary = projectThreadSummary(thread);
@@ -45,8 +46,24 @@ export async function threadResults(client: EdClient, options: ScanOptions & {
   if (!scan) return items;
   const { stopReason } = scan;
   const complete = stopReason === "end";
-  return { items, meta: { returned: items.length, complete, stopReason,
+  const result = { items, meta: { returned: items.length, complete, stopReason,
     ...(!complete && { nextCursor: await scan.cursorAt(scan.offset) }) } };
+  if (!options.maxChars || JSON.stringify(result).length <= options.maxChars) return result;
+
+  // Measure encoded rows, including JSON escaping. Sign only the chosen continuation.
+  const sizes = items.map(item => JSON.stringify(item).length);
+  let size = sizes.reduce((sum, length) => sum + length + 1, -1);
+  for (let count = items.length - 1; count > 0; count--) {
+    size -= sizes[count]! + 1;
+    const offset = scan.rows[count]!.offset;
+    const meta = { returned: count, complete: false, stopReason: "budget_limit",
+      nextCursor: offset + "." + (options.since?.getTime() ?? "x") + "." + "0".repeat(32) };
+    if (size + JSON.stringify({ items: [], meta }).length > options.maxChars) continue;
+    meta.nextCursor = await scan.cursorAt(offset);
+    const page = { items: items.slice(0, count), meta };
+    if (JSON.stringify(page).length <= options.maxChars) return page;
+  }
+  throw new EdInputError("First result exceeds maxChars. Select fewer fields or increase maxChars.");
 }
 
 function staffMarkdown(thread: Thread): string {
@@ -66,6 +83,7 @@ export async function getThreads(client: EdClient, options: {
   threadIds: number[];
   view: "triage" | "markdown" | "staff";
   maxCharsPerThread: number;
+  maxChars?: number;
 }) {
   const ids = [...new Set(options.threadIds)];
   const read = async (id: number) => {
@@ -99,7 +117,37 @@ export async function getThreads(client: EdClient, options: {
     }
   }
   await Promise.all(Array.from({ length: Math.min(4, ids.length) }, worker));
-  const items = rows.filter(row => !("error" in row));
-  const errors = rows.filter(row => "error" in row);
-  return { items, errors, meta: { requested: ids.length, succeeded: items.length, failed: errors.length } };
+  function payload(count: number) {
+    const selected = rows.slice(0, count);
+    const items = selected.filter(row => !("error" in row));
+    const errors = selected.filter(row => "error" in row);
+    return { items, errors, meta: { requested: ids.length, succeeded: items.length, failed: errors.length,
+      ...(count < ids.length && { stopReason: "budget_limit", remainingIds: ids.slice(count) }) } };
+  }
+  const budget = options.maxChars;
+  const full = payload(rows.length);
+  if (!budget || JSON.stringify(full).length <= budget) return full;
+  // Keep errors and successful rows in the same input prefix. Retry the suffix by ID.
+  for (let count = rows.length - 1; count > 0; count--) {
+    const page = payload(count);
+    if (JSON.stringify(page).length <= budget) return page;
+  }
+  const first = rows[0]!;
+  if ("markdown" in first && typeof first.markdown === "string") {
+    const original = first.markdown;
+    first.truncated = true;
+    first.markdown = "";
+    const page = payload(1);
+    const space = budget - JSON.stringify(page).length;
+    if (space >= 0) {
+      let length = 0;
+      for (const char of original) {
+        length += JSON.stringify(char).length - 2;
+        if (length > space) break;
+        first.markdown += char;
+      }
+      return page;
+    }
+  }
+  throw new EdInputError("First batch result exceeds maxChars. Increase maxChars or request fewer IDs.");
 }

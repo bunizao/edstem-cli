@@ -67,7 +67,7 @@ Call `list_threads` or `search_threads` with `includeMeta: true` to distinguish 
 {"courseId":100,"unread":true,"fields":["id","title"],"limit":20,"includeMeta":true}
 ```
 
-The result contains `items` and `meta`. Only `stopReason: "end"` confirms completion from the requested offset. A full result set (`result_limit`) may have more matches. A capped scan (`scan_limit`) may have missed matches even if it returned zero items. To continue, pass `meta.nextCursor` as `cursor` with the same filters, course and credentials, omitting `offset`. Repeat until complete, even after an empty page. Relative dates keep their original cutoff. Ed uses live offsets, so changes during a scan can shift rows. Deduplicate by global ID. Calls without metadata or cursor retain the original array response.
+The result contains `items` and `meta`. Only `stopReason: "end"` confirms completion from the requested offset. A full result set (`result_limit`) may have more matches. A capped scan (`scan_limit`) may have missed matches even if it returned zero items. To continue, pass `meta.nextCursor` as `cursor` with the same filters, course and credentials, omitting `offset`. Repeat until complete, even after an empty page. Relative dates keep their original cutoff. Ed uses live offsets, so changes during a scan can shift rows. Deduplicate by global ID. Calls without metadata, budget or cursor retain the original array response.
 
 On `search_threads`, set `includeSnippets: true` to add a matching excerpt from the body or title alongside the selected fields. This uses the list response without fetching individual threads.
 
@@ -80,6 +80,8 @@ Pass the global IDs to `get_threads` in batches of up to 20.
 ```
 
 Duplicate IDs count once. Check `errors` for individual failures and use `read_thread` for any preview marked `truncated`. The preview limit is 1–8,000 UTF-16 units per thread (default 1,500). Use `view: "triage"` for titles, dates and staff reply indicators without message bodies.
+
+Set `maxChars` (512–1,000,000) on `list_threads`, `search_threads` or `get_threads` to cap the entire JSON payload in UTF-16 units, including escapes and metadata. This excludes the MCP transport envelope. Resume a limited list with `meta.nextCursor` or retry a batch with `meta.remainingIds`. If a single structured row cannot fit, reduce the fields or increase the budget.
 
 ## Learn more
 

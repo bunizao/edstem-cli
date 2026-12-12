@@ -88,6 +88,35 @@ describe("stdio MCP adapter", () => {
     });
   });
 
+  it("budgets the serialized page and resumes at the first omitted match", async () => {
+    const threads = [1, 2, 3].map(id => ({ id, title: '"'.repeat(130) }));
+    const fetch = vi.fn<FetchLike>().mockImplementation(async url => Response.json({
+      threads: threads.slice(Number(new URL(String(url)).searchParams.get("offset"))),
+    }));
+    const client = await connect(new EdClient({ fetch, token: "test-token" }));
+    const result = parseToolResult(await client.callTool({
+      name: "list_threads", arguments: { courseId: 100, fields: ["id", "title"], maxChars: 512 },
+    })) as { meta: { nextCursor: string } };
+    expect(JSON.stringify(result).length).toBeLessThanOrEqual(512);
+    expect(result).toMatchObject({ items: [{ id: 1 }], meta: { stopReason: "budget_limit" } });
+    expect(parseToolResult(await client.callTool({
+      name: "list_threads", arguments: { courseId: 100, fields: ["id"], cursor: result.meta.nextCursor },
+    }))).toMatchObject({ items: [{ id: 2 }, { id: 3 }] });
+  });
+
+  it("fits escaped previews and remaining IDs in a single batch budget", async () => {
+    const fetch = vi.fn<FetchLike>().mockImplementation(async () => Response.json({
+      thread: { id: 1, title: '🌱"'.repeat(400) },
+    }));
+    const client = await connect(new EdClient({ fetch, token: "test-token" }));
+    const result = parseToolResult(await client.callTool({
+      name: "get_threads", arguments: { threadIds: [1, 2], maxChars: 512 },
+    }));
+    expect(JSON.stringify(result).length).toBeLessThanOrEqual(512);
+    expect(result).toMatchObject({ items: [{ id: 1, truncated: true }], meta: { remainingIds: [2] } });
+    expect(JSON.stringify(result)).not.toMatch(/\\ud83c/i);
+  });
+
   it("batches unique IDs in order, caps Markdown and isolates missing threads", async () => {
     const fetch = vi.fn<FetchLike>().mockImplementation(async url => {
       const id = Number(String(url).split("/").pop());
