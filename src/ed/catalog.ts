@@ -44,6 +44,7 @@ export const COURSE_REFERENCE = z.union([
   z.string().trim().min(1),
 ]).describe("Course ID, unit code as Ed shows it, or unit name.");
 const THREAD_LIST_SHAPE = {
+  hasStaffAnswer: z.boolean().optional().describe("Filter by Ed's staff answer flag. Unknown flags match neither value."),
   unread: z.boolean().optional().describe("True for unseen threads only."),
   fields: z.array(z.enum(summaryFields)).min(1).max(summaryFields.length).optional().describe("Only these summary fields. Include id for follow-up reads."),
   includeMeta: z.boolean().optional().describe("Return {items, meta} with complete and stopReason. Use for exhaustive searches."),
@@ -176,7 +177,7 @@ export const ED_OPERATIONS: readonly EdOperation[] = [
 
   operation("get_threads", "Read multiple threads", "read", z.object({
     threadIds: z.array(z.number().int().positive()).min(1).max(20).describe("Global thread IDs, duplicates read once in first-seen order."),
-    view: z.enum(["markdown", "triage"]).default("markdown").describe("Markdown previews or compact titles, dates and staff reply signals."),
+    view: z.enum(["markdown", "triage", "staff"]).default("markdown").describe("Markdown previews, triage summaries, or staff answers and comments only."),
     maxCharsPerThread: z.number().int().min(1).max(8000).default(1500).describe("Per Markdown preview, in UTF-16 units."),
   }), getThreads, ["threadIds"]),
 

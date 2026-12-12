@@ -108,6 +108,31 @@ describe("stdio MCP adapter", () => {
     expect(parseToolResult(result)).toMatchObject({ items: threadIds.map(id => ({ id, truncated: false })) });
   });
 
+  it("filters explicit staff answer flags and excludes unknown values", async () => {
+    const fetch = vi.fn<FetchLike>().mockImplementation(async () => Response.json({ threads: [
+      { id: 1, is_staff_answered: true }, { id: 2, is_staff_answered: false }, { id: 3 },
+    ] }));
+    const client = await connect(new EdClient({ fetch, token: "test-token" }));
+    for (const hasStaffAnswer of [true, false]) {
+      const result = await client.callTool({
+        name: "list_threads", arguments: { courseId: 100, hasStaffAnswer, fields: ["id"] },
+      });
+      expect(parseToolResult(result)).toEqual([{ id: hasStaffAnswer ? 1 : 2 }]);
+    }
+  });
+
+  it("includes nested staff replies without quoting student messages or exposing names", async () => {
+    const data = fixture("thread_detail") as { thread: { comments: Array<{ comments: unknown[] }> } };
+    data.thread.comments[0]!.comments.push({ id: 99, type: "comment", user_id: 67890, document: "Follow up" });
+    const fetch = vi.fn<FetchLike>().mockResolvedValue(Response.json(data));
+    const client = await connect(new EdClient({ fetch, token: "test-token" }));
+    const result = await client.callTool({ name: "get_threads", arguments: { threadIds: [5001], view: "staff" } });
+    const text = JSON.stringify(parseToolResult(result));
+    expect(text).toContain("Use brew");
+    expect(text).toContain("Follow up");
+    expect(text).not.toMatch(/macOS|Bob TA|Thanks|same question/);
+  });
+
   it("reports staff replies in triage without sending thread bodies", async () => {
     const fetch = vi.fn<FetchLike>().mockResolvedValue(Response.json(fixture("thread_detail")));
     const client = await connect(new EdClient({ fetch, token: "test-token" }));

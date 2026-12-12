@@ -1,7 +1,8 @@
 import { EdApiError, EdAuthExpiredError, type EdClient } from "./client.js";
 import { listThreads, type ThreadListOptions } from "./operations.js";
-import { projectEndorsement, projectThreadSummary } from "./projections.js";
-import { threadToMarkdown } from "../markdown.js";
+import type { Comment, Thread } from "./models.js";
+import { isStaff, projectEndorsement, projectThreadSummary } from "./projections.js";
+import { renderEdText, threadToMarkdown } from "../markdown.js";
 
 export const summaryFields = [
   "id", "number", "title", "type", "category", "courseId", "subcategory",
@@ -47,9 +48,22 @@ export async function threadResults(client: EdClient, options: ThreadListOptions
   return { items, meta: { returned: items.length, complete: stopReason === "end", stopReason } };
 }
 
+function staffMarkdown(thread: Thread): string {
+  const replies: string[] = [];
+  const visit = (comment: Comment) => {
+    if (isStaff(comment.author)) {
+      replies.push(`## ${comment.type} #${comment.id}\n\n${renderEdText(comment.document || comment.content)}`);
+    }
+    comment.comments.forEach(visit);
+  };
+  thread.answers.forEach(visit);
+  thread.comments.forEach(visit);
+  return replies.join("\n\n");
+}
+
 export async function getThreads(client: EdClient, options: {
   threadIds: number[];
-  view: "triage" | "markdown";
+  view: "triage" | "markdown" | "staff";
   maxCharsPerThread: number;
 }) {
   const ids = [...new Set(options.threadIds)];
@@ -59,7 +73,7 @@ export async function getThreads(client: EdClient, options: {
       return { id, number: thread.number, courseId: thread.courseId, title: thread.title,
         createdAt: thread.createdAt, endorsement: projectEndorsement(thread) };
     }
-    const text = threadToMarkdown(thread);
+    const text = options.view === "staff" ? staffMarkdown(thread) : threadToMarkdown(thread);
     let end = Math.min(text.length, options.maxCharsPerThread);
     // Keep surrogate pairs intact at the preview boundary.
     if (end < text.length && /[\uD800-\uDBFF]/.test(text[end - 1]!)) end--;

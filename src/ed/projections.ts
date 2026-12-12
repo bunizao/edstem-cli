@@ -337,7 +337,7 @@ export function projectEndorsement(thread: Thread): JsonObject {
   return result;
 }
 
-function isStaff(user: User | null): boolean {
+export function isStaff(user: User | null): boolean {
   return Boolean(user && STAFF_COURSE_ROLES.has(user.courseRole));
 }
 

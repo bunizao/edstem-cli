@@ -1208,6 +1208,7 @@ function parseThread(
     id: asInt(data.id),
     isAnonymous: Boolean(data.is_anonymous),
     isAnswered: Boolean(data.is_answered),
+    isStaffAnswered: typeof data.is_staff_answered === "boolean" ? data.is_staff_answered : undefined,
     isEndorsed: Boolean(data.is_endorsed),
     isLocked: Boolean(data.is_locked),
     isPinned: Boolean(data.is_pinned),

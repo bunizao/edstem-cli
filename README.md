@@ -71,6 +71,8 @@ The result contains `items` and `meta`. Only `stopReason: "end"` confirms comple
 
 On `search_threads`, set `includeSnippets: true` to add a matching excerpt from the body or title alongside the selected fields. This uses the list response without fetching individual threads.
 
+Use `hasStaffAnswer` on lists and searches to filter by Ed’s explicit staff answer flag. Unknown flags match neither value. For staff replies alone, pass `view: "staff"` to `get_threads`. This includes identifiable staff comments even under student replies. An empty preview means no staff replies could be identified.
+
 Pass the global IDs to `get_threads` in batches of up to 20.
 
 ```json
