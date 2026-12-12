@@ -97,7 +97,7 @@ For counts only, use `get_thread_stats` with the same course and filters, an opt
 
 Use `format: "compact"` for a list or search with one `columns` array and positional `rows`. Missing values become null. Nested metric fields share a metrics object. Set `includeUrl: true` to include regional links in thread results, batches or details. Custom API hosts have no inferred web URL.
 
-Use `fresh: true` on thread and lesson reads to bypass cached content. `get_thread`, `get_course_thread` and `get_lesson` support `includeCache: true` to report the source and, when known, fetch time and age. Cursor scans already read live pages.
+Use `fresh: true` on thread reads and individual or batched lesson reads to bypass cached content. `get_thread`, `get_course_thread` and `get_lesson` support `includeCache: true` to report the source and, when known, fetch time and age. Cursor scans already read live pages.
 
 Check `error.code` for `COURSE_AMBIGUOUS` (choose from candidates), `COURSE_NOT_FOUND`, `INVALID_CURSOR` (restart), `BUDGET_TOO_SMALL`, `AUTH_EXPIRED` or `RATE_LIMITED`. A retry hint applies only to the failed call. Avoid replaying writes.
 

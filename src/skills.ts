@@ -15,7 +15,7 @@ export const SKILL_DESCRIPTION =
 const INTENTS: readonly (readonly [string, string, string, string])[] = [
   ["which units am I in / how are units named here", "`edstem units`", "`list_courses` / `get_user`", "shows id, code, name; copy the code as shown"],
   ["latest threads / unanswered / category in UNIT", "`edstem threads UNIT --limit 20`", "`list_threads`", "add `--unanswered`, `--unread`, `--category`, `--subcategory`"],
-  ["any threads about <topic> in UNIT", "`edstem threads search UNIT <words...>`", "`search_threads`", "every word must match title or body; add `--since 7d`"],
+  ["any threads about <topic> in UNIT", "`edstem threads search UNIT <words...>`", "`search_threads`", "all words in title/body. Use `maxSnippets` and `includeUrl` for evidence. Follow `meta.nextCursor` with unchanged filters until complete."],
   ["count threads or unanswered questions", "`edstem threads UNIT` for individual rows", "`get_thread_stats`", "sum pages via `meta.nextCursor` until complete. Use `groupBy` for category or type counts."],
   ["review multiple threads", "`edstem threads read ID` per thread", "`get_threads`", "pass up to 20 unique global IDs from `list_threads` or `search_threads`. Use `includeMeta=true` on lists and searches to check completeness. Check batch errors and truncated previews."],
   ["what does thread #N say / read that thread", "`edstem threads read UNIT#N`", "`read_thread` / `get_course_thread` / `get_thread`", "accepts `UNIT#N` or global thread id"],
@@ -26,6 +26,7 @@ const INTENTS: readonly (readonly [string, string, string, string])[] = [
   ["my posts / did anyone reply to me", "`edstem activity [UNIT]`", "`list_activity`", ""],
   ["which lessons, weeks or modules exist / unfinished", "`edstem lessons UNIT`", "`list_lessons` / `list_modules` / `show_lesson_progress`", "filter with `--status unattempted` or `--module <text>`"],
   ["what's in a lesson / read slides", "`edstem lessons read <id> --outline`", "`read_lesson` / `get_lesson` / `read_slide` / `get_slide`", "use `--outline` or `includeContent: false` to discover slide ids first"],
+  ["review multiple lessons or slides", "`edstem lessons read <id>` per lesson", "`get_lessons` / `get_slides`", "up to 20 IDs. Lessons default to outlines. Check `meta.remainingIds` and truncated previews."],
   ["teach or quiz me on a lesson", "`edstem lessons read <id>`", "`show_lesson_guide`", "read lesson first, then pass study sections & practice quiz"],
   ["my grades / assignment mark", "`edstem grades UNIT [words...]`", "`list_grades`", "own final submissions only; `unreleased` until staff publish"],
   ["list or download slides / thread files", "`edstem files get <lesson id> --dest DIR`", "`list_lesson_files` / `list_thread_files`", "`files list` first to inspect available files"],
