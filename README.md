@@ -67,7 +67,7 @@ Call `list_threads` or `search_threads` with `includeMeta: true` to distinguish 
 {"courseId":100,"unread":true,"fields":["id","title"],"limit":20,"includeMeta":true}
 ```
 
-The result contains `items` and `meta`. Only `stopReason: "end"` confirms completion from the requested offset. A full result set (`result_limit`) may have more matches. A capped scan (`scan_limit`) may have missed matches even if it returned zero items. The offset counts unfiltered threads. Omitting `includeMeta` keeps the original array response.
+The result contains `items` and `meta`. Only `stopReason: "end"` confirms completion from the requested offset. A full result set (`result_limit`) may have more matches. A capped scan (`scan_limit`) may have missed matches even if it returned zero items. To continue, pass `meta.nextCursor` as `cursor` with the same filters, course and credentials, omitting `offset`. Repeat until complete, even after an empty page. Relative dates keep their original cutoff. Ed uses live offsets, so changes during a scan can shift rows. Deduplicate by global ID. Calls without metadata or cursor retain the original array response.
 
 On `search_threads`, set `includeSnippets: true` to add a matching excerpt from the body or title alongside the selected fields. This uses the list response without fetching individual threads.
 

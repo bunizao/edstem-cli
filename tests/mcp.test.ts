@@ -56,6 +56,25 @@ describe("stdio MCP adapter", () => {
     }))).toMatchObject({ meta: { complete: false, stopReason: "result_limit" } });
   });
 
+  it("resumes at the raw position after sparse matches and rejects changed queries", async () => {
+    const rows = ["a", "hit", "b", "hit"].map((title, id) => ({ id: id + 1, title }));
+    const fetch = vi.fn<FetchLike>().mockImplementation(async url => Response.json({
+      threads: rows.slice(Number(new URL(String(url)).searchParams.get("offset"))),
+    }));
+    const client = await connect(new EdClient({ fetch, token: "test-token" }));
+    const search = (args: Record<string, unknown>) => client.callTool({
+      name: "search_threads", arguments: { courseId: 100, query: "hit", fields: ["id"], ...args },
+    });
+    const first = parseToolResult(await search({ includeMeta: true, limit: 1 })) as { meta: { nextCursor: string } };
+    expect(first).toMatchObject({ items: [{ id: 2 }] });
+    const cursor = first.meta.nextCursor;
+    expect(parseToolResult(await search({ cursor }))).toMatchObject({ items: [{ id: 4 }], meta: { complete: true } });
+    for (const args of [{ cursor, offset: 2 }, { cursor, query: "other" }, { cursor: "1" + cursor }]) {
+      expect((await search(args)).isError).toBe(true);
+    }
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
+
   it("distinguishes a capped empty search from an exhaustive miss", async () => {
     const fetch = vi.fn<FetchLike>().mockImplementation(async () => Response.json({
       threads: Array.from({ length: 100 }, (_, id) => ({ id: id + 1, title: "Other" })),
@@ -65,7 +84,7 @@ describe("stdio MCP adapter", () => {
       name: "search_threads", arguments: { courseId: 100, query: "needle", includeMeta: true },
     });
     expect(parseToolResult(result)).toEqual({
-      items: [], meta: { returned: 0, complete: false, stopReason: "scan_limit" },
+      items: [], meta: { returned: 0, complete: false, stopReason: "scan_limit", nextCursor: expect.stringMatching(/^1000\./) },
     });
   });
 

@@ -1,5 +1,6 @@
 import { EdApiError, EdAuthExpiredError, type EdClient } from "./client.js";
-import { listThreads, type ThreadListOptions } from "./operations.js";
+import { scanThreads, type ScanOptions } from "./thread-scan.js";
+import { listThreads } from "./operations.js";
 import type { Comment, Thread } from "./models.js";
 import { isStaff, projectEndorsement, projectThreadSummary } from "./projections.js";
 import { renderEdText, threadToMarkdown } from "../markdown.js";
@@ -24,13 +25,13 @@ function searchSnippet(title: string, body: string, query: string) {
   }
 }
 
-export async function threadResults(client: EdClient, options: ThreadListOptions & {
+export async function threadResults(client: EdClient, options: ScanOptions & {
   fields?: readonly string[];
   includeMeta?: boolean;
   includeSnippets?: boolean;
 }) {
-  let capped = false;
-  const threads = await listThreads(client, { ...options, onIncomplete: () => { capped = true; } });
+  const scan = options.includeMeta || options.cursor ? await scanThreads(client, options) : undefined;
+  const threads = scan ? scan.rows.map(row => row.thread) : await listThreads(client, options);
   const items = threads.map(thread => {
     const summary = projectThreadSummary(thread);
     const item = options.fields
@@ -41,11 +42,11 @@ export async function threadResults(client: EdClient, options: ThreadListOptions
     }
     return item;
   });
-  if (!options.includeMeta) return items;
-  // A full page doesn't prove there is another match. Don't invent a next offset
-  // from the number returned, since filters apply after the raw stream offset.
-  const stopReason = capped ? "scan_limit" : items.length >= options.limit ? "result_limit" : "end";
-  return { items, meta: { returned: items.length, complete: stopReason === "end", stopReason } };
+  if (!scan) return items;
+  const { stopReason } = scan;
+  const complete = stopReason === "end";
+  return { items, meta: { returned: items.length, complete, stopReason,
+    ...(!complete && { nextCursor: await scan.cursorAt(scan.offset) }) } };
 }
 
 function staffMarkdown(thread: Thread): string {
