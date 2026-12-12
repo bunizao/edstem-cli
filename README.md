@@ -101,6 +101,20 @@ Use `fresh: true` on thread and lesson reads to bypass cached content. `get_thre
 
 Check `error.code` for `COURSE_AMBIGUOUS` (choose from candidates), `COURSE_NOT_FOUND`, `INVALID_CURSOR` (restart), `BUDGET_TOO_SMALL`, `AUTH_EXPIRED` or `RATE_LIMITED`. A retry hint applies only to the failed call. Avoid replaying writes.
 
+### MCP discovery
+
+Set `EDSTEM_MCP_PROFILE` before starting the server. The server registers only the selected tools. Existing permission and posting settings still apply.
+
+| Profile | Available tools |
+| --- | --- |
+| `full` (default) | All permitted tools |
+| `minimal` | List courses, list/search/read threads and list/read lessons |
+| `research` | Minimal plus batch reads, thread details, stats, modules, slides and attachments |
+| `student` | Research plus grades, activity, lesson details, quizzes, progress updates, submissions and supported widgets |
+| `readonly` | All read tools and supported widgets, no progress changes, submissions or posting |
+
+Minimal and research omit widgets. An unknown profile fails validation.
+
 ## Learn more
 
 - [Install and sign in](https://unicorn.tuuhub.com/docs/edstem/install)

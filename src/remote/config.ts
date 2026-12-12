@@ -118,6 +118,7 @@ export interface StaticOAuthClientConfig {
 }
 
 export interface AppConfig {
+  mcpProfile?: string;
   defaultMaxTokens?: string;
   apiBaseUrl: string;
   dbCleanupIntervalSeconds: number;
@@ -151,6 +152,7 @@ export function loadConfig(
   const fixedClient = parseFixedOAuthClient(env);
 
   return {
+    mcpProfile: env.EDSTEM_MCP_PROFILE,
     defaultMaxTokens: env.EDSTEM_MCP_MAX_TOKENS,
     apiBaseUrl: normalizeApiBaseUrl(env.ED_API_BASE_URL),
     dbCleanupIntervalSeconds: parsePositiveInt(env.DB_CLEANUP_INTERVAL_SECONDS, 900),

@@ -22,6 +22,34 @@ describe("stdio MCP adapter", () => {
     }
   });
 
+  it("isolates discovery caches and unregisters tools outside the selected profile", async () => {
+    const getClient = vi.fn(() => new EdClient({ token: "test" }));
+    const server = (profile: string) => createEdMcpServer({ canWrite: () => true, profile, getClient });
+    expect(() => server("typo")).toThrow();
+    const sizes = new Map<string, number>();
+    for (const profile of ["full", "minimal", "research", "student", "readonly", "full"]) {
+      const client = await connectServer(server(profile));
+      const { tools } = await client.listTools();
+      const names = tools.map(tool => tool.name);
+      sizes.set(profile, JSON.stringify(tools).length);
+      expect(names.includes("create_thread")).toBe(profile === "full");
+      expect(names.includes("get_thread_stats")).toBe(profile !== "minimal");
+      expect(names.includes("list_grades")).toBe(!["minimal", "research"].includes(profile));
+      expect(names.includes("submit_slide")).toBe(["student", "full"].includes(profile));
+      expect(names.includes("show_forum_catchup")).toBe(!["minimal", "research"].includes(profile));
+      if (profile === "minimal") {
+        expect(names).toHaveLength(6);
+        expect(client.getServerCapabilities()?.prompts).toBeUndefined();
+      }
+      if (profile === "readonly") {
+        await expect(client.callTool({ name: "submit_slide", arguments: { slideId: 1 } }))
+          .rejects.toThrow(/not found/);
+      }
+    }
+    expect(getClient).not.toHaveBeenCalled();
+    expect(sizes.get("minimal")!).toBeLessThan(sizes.get("full")! / 2);
+  });
+
   it("exposes compact thread lists through the shared Ed modules", async () => {
     const fetch = vi.fn<FetchLike>().mockResolvedValue(
       new Response(JSON.stringify(fixture("course_threads")), { status: 200 })

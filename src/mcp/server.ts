@@ -100,6 +100,7 @@ export interface McpToolContext {
 const BUDGET_TOOLS = new Set(["list_threads", "search_threads", "get_thread_stats", "get_threads", "get_lessons", "get_slides"]);
 
 export interface EdMcpRuntime {
+  profile?: string;
   defaultMaxTokens?: string;
   authErrorExtra?: (context: McpToolContext) => Record<string, unknown>;
   /** Gate for tools that publish content to a course; defaults to canWrite. */
@@ -151,7 +152,26 @@ const POST_TOOL_NAMES = new Set<string>(
   OPERATION_SPECS.filter((spec) => spec.mode === "post").map((spec) => spec.operation.name)
 );
 
-const cachedBaseToolsList = new Map<boolean, ToolsListResult>();
+const profiles = z.enum(["full", "minimal", "student", "research", "readonly"]);
+type Profile = z.infer<typeof profiles>;
+
+const minimal = new Set(["list_courses", "list_threads", "search_threads", "read_thread", "list_lessons", "read_lesson"]);
+const research = new Set([...minimal, "get_thread_stats", "get_threads", "get_thread", "get_course_thread",
+  "get_lessons", "get_slides", "read_slide", "list_thread_files", "list_lesson_files", "list_modules"]);
+const student = new Set([...research, "list_grades", "list_activity", "get_lesson", "list_slide_questions",
+  "list_slide_responses", "mark_lessons_read", "submit_slide_answer", "submit_slide"]);
+
+function enabled(profile: Profile, operation: typeof ED_OPERATIONS[number]) {
+  switch (profile) {
+    case "minimal": return minimal.has(operation.name);
+    case "research": return research.has(operation.name);
+    case "student": return student.has(operation.name);
+    case "readonly": return !operation.mutates;
+    case "full": return true;
+  }
+}
+
+const cachedBaseToolsList = new Map<string, ToolsListResult>();
 const cachedFilteredToolsList = new Map<string, ToolsListResult>();
 
 function stripSchemaNoise(node: unknown): unknown {
@@ -184,12 +204,12 @@ function cleanToolsListResult(raw: ToolsListResult): ToolsListResult {
 
 function filterToolsListResult(
   base: ToolsListResult,
-  hasWidgetTools: boolean,
+  catalogKey: string,
   allowWrite: boolean,
   allowPost: boolean,
   showWidgets: boolean
 ): ToolsListResult {
-  const key = `${hasWidgetTools}:${allowWrite}:${allowPost}:${showWidgets}`;
+  const key = `${catalogKey}:${allowWrite}:${allowPost}:${showWidgets}`;
   const cached = cachedFilteredToolsList.get(key);
   if (cached) return cached;
   const filtered: ToolsListResult = {
@@ -217,7 +237,7 @@ function memoizeToolsList(
   runtime: EdMcpRuntime,
   widgetsMode: boolean | "auto"
 ): void {
-  const hasWidgetTools = widgetsMode !== false;
+  const catalogKey = `${runtime.profile ?? "full"}:${widgetsMode !== false}`;
   const internal = server.server as unknown as {
     _requestHandlers?: Map<string, (...args: unknown[]) => unknown>;
   };
@@ -227,12 +247,12 @@ function memoizeToolsList(
       const allowWrite = runtime.canWrite(extra);
       const allowPost = allowWrite && (runtime.canPost ?? runtime.canWrite)(extra);
       const showWidgets = shouldShowWidgets(server, widgetsMode);
-      return filterToolsListResult(base, hasWidgetTools, allowWrite, allowPost, showWidgets);
+      return filterToolsListResult(base, catalogKey, allowWrite, allowPost, showWidgets);
     };
 
     internal._requestHandlers!.set("tools/list", (...args: unknown[]) => {
       const extra = (args[1] ?? {}) as McpToolContext;
-      const cached = cachedBaseToolsList.get(hasWidgetTools);
+      const cached = cachedBaseToolsList.get(catalogKey);
       if (cached !== undefined) {
         return projectForRequest(cached, extra);
       }
@@ -240,12 +260,12 @@ function memoizeToolsList(
       if (result && typeof (result as Promise<unknown>).then === "function") {
         return (result as Promise<ToolsListResult>).then((resolved) => {
           const cleaned = cleanToolsListResult(resolved);
-          cachedBaseToolsList.set(hasWidgetTools, cleaned);
+          cachedBaseToolsList.set(catalogKey, cleaned);
           return projectForRequest(cleaned, extra);
         });
       }
       const cleaned = cleanToolsListResult(result as ToolsListResult);
-      cachedBaseToolsList.set(hasWidgetTools, cleaned);
+      cachedBaseToolsList.set(catalogKey, cleaned);
       return projectForRequest(cleaned, extra);
     });
   }
@@ -277,7 +297,9 @@ export function createEdMcpServer(runtime: EdMcpRuntime): McpServer {
   const defaultMaxTokens = runtime.defaultMaxTokens
     ? z.coerce.number().int().min(512).max(1_000_000).parse(runtime.defaultMaxTokens)
     : undefined;
-  const widgetsMode: boolean | "auto" = runtime.widgets ?? true;
+  const profile = profiles.parse(runtime.profile ?? "full");
+  const widgetsMode: boolean | "auto" = profile === "minimal" || profile === "research"
+    ? false : runtime.widgets ?? true;
   const registerWidgetTools = widgetsMode !== false;
   const server = new McpServer(
     { name: "edstem", version: VERSION },
@@ -287,6 +309,7 @@ export function createEdMcpServer(runtime: EdMcpRuntime): McpServer {
   // Every data tool comes from the Operation catalog that edstem-cli/core publishes.
   for (const spec of OPERATION_SPECS) {
     const { config, isEmpty, isFileOp, mode, operation } = spec;
+    if (!enabled(profile, operation)) continue;
     const call = (input: Record<string, unknown>, extra: McpToolContext) => runTool(runtime, extra, mode, async (client) => {
       const args = defaultMaxTokens && BUDGET_TOOLS.has(operation.name) && input.maxTokens === undefined
         ? { ...input, maxTokens: defaultMaxTokens } : input;
@@ -303,7 +326,7 @@ export function createEdMcpServer(runtime: EdMcpRuntime): McpServer {
     }
   }
 
-  server.registerPrompt(
+  if (profile !== "minimal") server.registerPrompt(
     "triage_unanswered",
     {
       argsSchema: TRIAGE_PROMPT_SCHEMA,

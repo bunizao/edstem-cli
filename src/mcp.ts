@@ -14,6 +14,7 @@ export function createStdioEdMcpServer(client: EdClient): McpServer {
   const widgetsEnv = process.env.EDSTEM_WIDGETS?.trim();
   const widgets: boolean | "auto" = widgetsEnv === "1" ? true : widgetsEnv === "0" ? false : "auto";
   return createEdMcpServer({
+    profile: process.env.EDSTEM_MCP_PROFILE,
     defaultMaxTokens: process.env.EDSTEM_MCP_MAX_TOKENS,
     canPost: () => process.env.EDSTEM_ALLOW_POSTING === "1",
     canWrite: () => true,

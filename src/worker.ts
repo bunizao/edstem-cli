@@ -44,6 +44,7 @@ const cachedClients = new Map<string, { client: EdClient; expiresAt: number }>()
 const sharedReadCaches = new Map<string, ReturnType<typeof createMemoryReadCache>>();
 
 export interface WorkerEnv {
+  EDSTEM_MCP_PROFILE?: string;
   EDSTEM_MCP_MAX_TOKENS?: string;
   ED_API_BASE_URL?: string;
   MCP_ALLOWED_HOSTNAMES?: string;
@@ -103,6 +104,7 @@ function handlerConfigKey(env: WorkerEnv, apiBaseUrl: string, ttlMs: number): st
   return JSON.stringify([
     apiBaseUrl,
     ttlMs,
+    env.EDSTEM_MCP_PROFILE,
     env.EDSTEM_MCP_MAX_TOKENS,
     env.MCP_ALLOW_POSTING === "1",
     env.MCP_ALLOWED_HOSTNAMES?.trim() ?? "",
@@ -155,6 +157,7 @@ function getHandler(env: WorkerEnv): StatelessMcpHandler {
       // Fresh McpServer per request prevents cross-request transport/abort/state leaks,
       // while reusing the per-user EdClient and module-cached tools/list JSON schemas.
       return createEdMcpServer({
+        profile: env.EDSTEM_MCP_PROFILE,
         defaultMaxTokens: env.EDSTEM_MCP_MAX_TOKENS,
         canPost: () => allowPosting,
         canWrite: () => true,
