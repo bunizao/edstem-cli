@@ -60,7 +60,7 @@ const THREAD_LIST_SHAPE = {
   hasStaffAnswer: z.boolean().optional().describe("Filter by Ed's staff answer flag. Unknown flags match neither value."),
   unread: z.boolean().optional().describe("True for unseen threads only."),
   fields: z.array(z.enum(summaryFields)).min(1).max(summaryFields.length).optional().describe("Only these summary fields. Include id for follow-up reads."),
-  cursor: z.string().min(1).max(80).optional().describe("Resume with meta.nextCursor and the same filters. Omit offset."),
+  cursor: z.string().min(1).max(96).optional().describe("Resume with meta.nextCursor and the same filters. Omit offset."),
   includeMeta: z.boolean().optional().describe("Return {items, meta} with complete and stopReason. Use for exhaustive searches."),
   answered: z.boolean().optional().describe("True for answered, false for unanswered; omit for both."),
   category: z.string().trim().min(1).optional().describe("Exact top-level category as Ed shows it."),

@@ -138,7 +138,7 @@ describe("stdio MCP adapter", () => {
   it("continues capped stats without counting the first page twice", async () => {
     const fetch = vi.fn<FetchLike>().mockImplementation(async url => {
       const offset = Number(new URL(String(url)).searchParams.get("offset"));
-      return Response.json({ threads: Array.from({ length: offset === 1000 ? 1 : 100 },
+      return Response.json({ threads: Array.from({ length: Math.min(100, 1001 - offset) },
         (_, index) => ({ id: offset + index + 1, type: "post" })) });
     });
     const client = await connect(new EdClient({ fetch, token: "test-token" }));

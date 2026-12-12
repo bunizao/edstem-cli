@@ -41,4 +41,16 @@ describe("agent reads", () => {
       { id: 1, metrics: { replyCount: 3 }, snippets: [expect.anything(), expect.anything()] },
     ]);
   });
+
+  it("resumes after the previous row when newer threads are inserted", async () => {
+    const threads = [4, 3, 2, 1].map(id => ({ id }));
+    const { run } = setup(url => ({ threads: threads.slice(Number(url.searchParams.get("offset"))) }));
+    const args = { courseId: 7, fields: ["id"], includeMeta: true };
+    const page = await run("list_threads", { ...args, limit: 2 }) as { meta: { nextCursor: string } };
+    threads.unshift({ id: 5 });
+    const cursor = page.meta.nextCursor;
+    expect(await run("list_threads", { ...args, cursor })).toMatchObject({ items: [{ id: 2 }, { id: 1 }] });
+    threads.splice(2, 1);
+    await expect(run("list_threads", { ...args, cursor })).rejects.toThrow(/boundary/);
+  });
 });
