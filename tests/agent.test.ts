@@ -28,4 +28,17 @@ describe("agent reads", () => {
     expect(JSON.stringify(result)).toContain("First");
     expect(JSON.stringify(result)).not.toContain("secret");
   });
+
+  it("ranks page-local matches, selects zero metrics and returns disjoint snippets", async () => {
+    const { run } = setup(() => ({ threads: [
+      { id: 1, title: "Other", document: "exam " + "x".repeat(220) + " exam", reply_count: 3 },
+      { id: 2, title: "Exam" },
+    ] }));
+    const result = await run("search_threads", { courseId: 1, query: "exam", maxSnippets: 2,
+      rankByRelevance: true, fields: ["id", "metrics.replyCount"] });
+    expect(result).toEqual([
+      { id: 2, metrics: { replyCount: 0 }, snippets: [{ source: "title", text: "Exam" }] },
+      { id: 1, metrics: { replyCount: 3 }, snippets: [expect.anything(), expect.anything()] },
+    ]);
+  });
 });

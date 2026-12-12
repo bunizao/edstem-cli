@@ -9,21 +9,45 @@ import { renderEdText, threadToMarkdown } from "../markdown.js";
 export const summaryFields = [
   "id", "number", "title", "type", "category", "courseId", "subcategory",
   "createdAt", "updatedAt", "metrics", "flags",
+  "metrics.voteCount", "metrics.replyCount", "metrics.viewCount", "metrics.starCount", "metrics.newReplyCount",
 ] as const;
 
-function searchSnippet(title: string, body: string, query: string) {
+function searchSnippets(title: string, body: string, query: string, limit: number) {
+  const hits: { source: string; text: string }[] = [];
   const words = query.toLowerCase().split(/\s+/).filter(Boolean);
   for (const [source, value] of [["body", body], ["title", title]] as const) {
     const text = value.replace(/\s+/g, " ");
     const lower = text.toLowerCase();
-    const match = words.map(word => lower.indexOf(word)).find(index => index >= 0);
-    if (match === undefined) continue;
-    let start = Math.max(0, match - 60);
-    if (/[\uDC00-\uDFFF]/.test(text.charAt(start))) start--;
-    let end = Math.min(text.length, start + 200);
-    if (/[\uD800-\uDBFF]/.test(text.charAt(end - 1))) end--;
-    return { source, text: (start ? "…" : "") + text.slice(start, end) + (end < text.length ? "…" : "") };
+    let from = 0;
+    while (from < lower.length) {
+      let match = Infinity;
+      for (const word of words) {
+        const index = lower.indexOf(word, from);
+        if (index >= 0) match = Math.min(match, index);
+      }
+      if (!Number.isFinite(match)) break;
+      let start = Math.max(from, match - 60);
+      if (/[\uDC00-\uDFFF]/.test(text.charAt(start))) start--;
+      let end = Math.min(text.length, start + 200);
+      if (/[\uD800-\uDBFF]/.test(text.charAt(end - 1))) end--;
+      if (end <= from) break;
+      hits.push({ source, text: (start ? "…" : "") + text.slice(start, end) + (end < text.length ? "…" : "") });
+      if (hits.length >= limit) return hits;
+      from = end;
+    }
   }
+  return hits;
+}
+
+function selectFields(thread: Thread, fields?: readonly string[]) {
+  const summary = projectThreadSummary(thread);
+  if (!fields) return summary;
+  const item = Object.fromEntries(fields.filter(key => Object.hasOwn(summary, key)).map(key => [key, summary[key]]));
+  const metrics = fields.filter(key => key.startsWith("metrics.")).map(key => key.slice(8) as keyof Thread["metrics"]);
+  if (metrics.length && !fields.includes("metrics")) {
+    item.metrics = Object.fromEntries(metrics.map(key => [key, thread.metrics[key]]));
+  }
+  return item;
 }
 
 export async function threadResults(client: EdClient, options: ScanOptions & {
@@ -32,19 +56,30 @@ export async function threadResults(client: EdClient, options: ScanOptions & {
   maxTokens?: number;
   includeMeta?: boolean;
   includeSnippets?: boolean;
+  maxSnippets?: number;
+  rankByRelevance?: boolean;
 }) {
   const scan = options.includeMeta || options.cursor || options.maxChars || options.maxTokens ? await scanThreads(client, options) : undefined;
   const threads = scan ? scan.rows.map(row => row.thread) : await listThreads(client, options);
-  const items = threads.map(thread => {
-    const summary = projectThreadSummary(thread);
-    const item = options.fields
-      ? Object.fromEntries(options.fields.filter(key => Object.hasOwn(summary, key)).map(key => [key, summary[key]]))
-      : summary;
-    if (options.includeSnippets && options.query) {
-      item.snippet = searchSnippet(thread.title, thread.document, options.query);
+  const query = options.query?.toLowerCase();
+  const entries = threads.map(thread => {
+    const item = selectFields(thread, options.fields);
+    if (query && (options.includeSnippets || options.maxSnippets)) {
+      const hits = searchSnippets(thread.title, thread.document, query, options.maxSnippets ?? 1);
+      if (options.maxSnippets) item.snippets = hits;
+      else item.snippet = hits[0];
     }
-    return item;
+    let score = 0;
+    if (query && options.rankByRelevance) {
+      const title = thread.title.toLowerCase();
+      score = Number(title.includes(query)) * 4 + Number(thread.document.toLowerCase().includes(query)) * 2
+        + query.split(/\s+/).filter(word => title.includes(word)).length;
+    }
+    return { item, score };
   });
+  // Rank only the consumed prefix so cursors stay in upstream order.
+  const render = (count: number) => entries.slice(0, count).sort((a, b) => b.score - a.score).map(row => row.item);
+  const items = render(entries.length);
   if (!scan) return items;
   const { stopReason } = scan;
   const complete = stopReason === "end";
@@ -56,7 +91,7 @@ export async function threadResults(client: EdClient, options: ScanOptions & {
   while (low <= high) {
     const count = Math.floor((low + high) / 2);
     const nextCursor = await scan.cursorAt(scan.rows[count]!.offset);
-    const page = { items: items.slice(0, count), meta: {
+    const page = { items: render(count), meta: {
       returned: count, complete: false, stopReason: "budget_limit", nextCursor,
     } };
     if (fits(page, options)) {

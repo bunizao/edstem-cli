@@ -200,6 +200,8 @@ export const ED_OPERATIONS: readonly EdOperation[] = [
 
   operation("search_threads", "Search threads", "read", z.object({
     ...THREAD_LIST_SHAPE,
+    maxSnippets: z.number().int().min(1).max(5).optional().describe("Request up to five non-overlapping matching excerpts per thread."),
+    rankByRelevance: z.boolean().optional().describe("Rank each returned page by phrase and title matches."),
     includeSnippets: z.boolean().optional().describe("Add a short matching body or title excerpt, even with fields."),
     query: z.string().trim().min(1).describe("Words that must all appear (case-insensitive) in title or body."),
   }), async (client, input) =>
