@@ -3,19 +3,19 @@
 export const MCP_TOOL_CATALOG = [
   [
     "get_user",
-    "Signed-in user and enrolled courses. Use when a request is vague or you need course names/codes; pass the returned id or code as courseId.",
+    "Current identity and courses. Use when resolving a course or user.",
   ],
   [
     "list_courses",
-    "Enrolled courses (id, code, name, status; archived omitted unless includeArchived). Use when the user asks what they are enrolled in or names an unresolved course.",
+    "Enrolled courses. Use when resolving names or codes. Archived courses are optional.",
   ],
   [
     "list_lessons",
-    "Compact lesson summaries (id, title, module, type, state, progress). Use when the user asks which lessons/modules exist or what is unfinished; filters are case-insensitive (omit or pass all for every value). courseId accepts a numeric ID, a unit code, or part of the unit name.",
+    "Lesson summaries and progress. Use when listing lessons by ID, a unit code, or part of the unit name.",
   ],
   [
     "list_grades",
-    "The user's own grades on submittable lessons (final submission: status, grade, max, submittedAt). Use when the user asks what they got, whether work is marked, or what is unsubmitted. queries filter by lesson/module words; unreleased means staff have not published results.",
+    "The user's own grades and submission status. Use when the user asks what they got or what is unsubmitted. Unreleased grades are hidden.",
   ],
   [
     "get_lessons",
@@ -27,7 +27,7 @@ export const MCP_TOOL_CATALOG = [
   ],
   [
     "get_lesson",
-    "One lesson and its slides. Use when you need slide IDs or structured slide data; pass includeContent=false for compact slide-ID discovery without slide bodies.",
+    "Lesson and slide data. Use when finding slide IDs with includeContent=false.",
   ],
   [
     "list_lesson_files",
@@ -43,23 +43,23 @@ export const MCP_TOOL_CATALOG = [
   ],
   [
     "list_threads",
-    "Compact thread summaries (id, number, title, category, answered state). Use when the user asks what is being discussed; category is top-level and subcategory is second-level, spelled as Ed shows them. Defaults to sort=new (pinned may stay first).",
+    "Thread summaries. Use when browsing discussions. The category is top-level. Request includeMeta for continuation.",
   ],
   [
     "get_thread_stats",
-    "Counts of matching threads, unanswered questions, unread threads and staff answers. Use when only totals are needed. Sum successive pages using meta.nextCursor until complete.",
+    "Forum counts and trends. Use when only statistics are needed. Follow nextCursor for more pages.",
   ],
   [
     "get_threads",
-    "Up to 20 threads with per-ID errors. Use when reading multiple global IDs. Check truncated previews with read_thread or use view=triage for staff reply status.",
+    "Batch previews with per-ID errors. Use when reading up to 20 threads. Check truncated and remainingIds.",
   ],
   [
     "get_thread",
-    "One thread with answers and comments (JSON). Use when you need structured thread fields by global threadId; use get_course_thread for course-local #N.",
+    "Structured thread and replies. Use when given a global thread ID.",
   ],
   [
     "get_course_thread",
-    "One thread by course and course-local #N (JSON). Use when the user gives a course thread number such as #42.",
+    "Structured thread and replies. Use when given a course and local #N.",
   ],
   [
     "list_activity",
@@ -79,19 +79,19 @@ export const MCP_TOOL_CATALOG = [
   ],
   [
     "get_slide",
-    "One lesson slide as structured JSON. Use when you already have a slideId and need structured fields; prefer read_slide for prose.",
+    "Structured slide. Use when reading fields by slide ID.",
   ],
   [
     "read_thread",
-    "One thread with answers and comments as Markdown. Use when the user wants to read a thread by threadId or courseId + number (#N).",
+    "Thread Markdown. Use when reading by global ID or by course and #N.",
   ],
   [
     "read_lesson",
-    "One lesson and its slides as Markdown. Use when the user wants to read or summarise a lesson; pass outline=true for a compact slide index or fromSlide/toSlide to read a slice.",
+    "Lesson Markdown. Use when reading a lesson, outline or slide range.",
   ],
   [
     "read_slide",
-    "One lesson slide as Markdown. Use when the user wants to read a single slide by slideId.",
+    "Slide Markdown. Use when reading one slide by ID.",
   ],
   [
     "list_thread_files",
@@ -99,7 +99,7 @@ export const MCP_TOOL_CATALOG = [
   ],
   [
     "search_threads",
-    "Threads whose title or body contains every query word (case-insensitive). Use when the user asks about a topic rather than a thread number; pass limit and since to keep scans fast.",
+    "All words in title or body. Use when finding a topic. Request includeMeta for continuation.",
   ],
   [
     "list_modules",

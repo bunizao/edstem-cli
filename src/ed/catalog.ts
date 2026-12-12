@@ -45,11 +45,11 @@ export const COURSE_REFERENCE = z.union([
   z.string().trim().min(1),
 ]).describe("Course ID, unit code as Ed shows it, or unit name.");
 const OUTPUT_BUDGET = z.number().int().min(512).max(1_000_000).optional().describe(
-  "Maximum serialized JSON characters (UTF-16), including metadata. Enables metadata on lists."
+  "JSON budget in UTF-16 units. Enables list metadata."
 );
 const BUDGET = {
   maxChars: OUTPUT_BUDGET,
-  maxTokens: z.number().int().min(512).max(1_000_000).optional().describe("Conservative token ceiling using UTF-8 bytes of the JSON result."),
+  maxTokens: z.number().int().min(512).max(1_000_000).optional().describe("Token cap estimated by JSON UTF-8 bytes."),
 };
 const FRESH = z.boolean().optional().describe("Bypass cached reads.");
 const DETAIL = {
@@ -64,30 +64,30 @@ const REPLY_OPTIONS = {
   include: z.array(z.enum(["post", "answers", "comments", "staffAnswers", "endorsedAnswers"])).min(1).max(5)
     .optional().describe("Sections for Markdown. Reply filters combine by union."),
   prefer: z.enum(["staff", "endorsed"]).optional().describe("Sort these answers first before applying limits."),
-  maxAnswers: z.number().int().nonnegative().optional().describe("Maximum answers in Markdown."),
-  maxComments: z.number().int().nonnegative().optional().describe("Shared Markdown comment limit including nested replies."),
+  maxAnswers: z.number().int().nonnegative().optional().describe("Answer limit."),
+  maxComments: z.number().int().nonnegative().optional().describe("Comment limit including nested replies."),
 };
-const SOURCE = z.boolean().optional().describe("Include a regional Ed discussion URL when known.");
+const SOURCE = z.boolean().optional().describe("Add Ed discussion URL if known.");
 const THREAD_LIST_SHAPE = {
   fresh: FRESH,
   includeUrl: SOURCE,
-  format: z.enum(["objects", "compact"]).optional().describe("Compact returns columns and positional rows."),
+  format: z.enum(["objects", "compact"]).optional().describe("Compact uses columns and rows."),
   ...BUDGET,
-  hasStaffAnswer: z.boolean().optional().describe("Filter by Ed's staff answer flag. Unknown flags match neither value."),
+  hasStaffAnswer: z.boolean().optional().describe("Ed staff answer flag. Excludes unknowns."),
   unread: z.boolean().optional().describe("True for unseen threads only."),
-  fields: z.array(z.enum(summaryFields)).min(1).max(summaryFields.length).optional().describe("Only these summary fields. Include id for follow-up reads."),
-  cursor: z.string().min(1).max(96).optional().describe("Resume with meta.nextCursor and the same filters. Omit offset."),
-  includeMeta: z.boolean().optional().describe("Return {items, meta} with complete and stopReason. Use for exhaustive searches."),
+  fields: z.array(z.enum(summaryFields)).min(1).max(summaryFields.length).optional().describe("Select fields. Keep id for follow-ups."),
+  cursor: z.string().min(1).max(96).optional().describe("Use meta.nextCursor with unchanged filters and no offset."),
+  includeMeta: z.boolean().optional().describe("Report completeness and nextCursor."),
   answered: z.boolean().optional().describe("True for answered, false for unanswered; omit for both."),
   category: z.string().trim().min(1).optional().describe("Exact top-level category as Ed shows it."),
   courseId: COURSE_REFERENCE,
   limit: z.number().int().positive().max(100).optional().default(30).describe("Max threads (1-100, default 30)."),
   offset: z.number().int().min(0).optional().default(0).describe("Unfiltered stream offset."),
   since: z.string().trim().min(1).optional().describe(
-    'Created at/after ISO date/datetime or relative offset ("7d", "12h", "2w").'
+    'Created since ISO date/time, 7d, 12h or 2w.'
   ),
   sort: z.enum(["new", "old", "top", "hot"]).optional().default("new").describe(
-    'Sort order (default "new"; pinned threads may stay first).'
+    'Order (pinned threads may stay first).'
   ),
   subcategory: z.string().trim().min(1).optional().describe("Exact second-level subcategory as Ed shows it."),
   threadType: z.string().trim().min(1).optional().describe('Thread type, e.g. "question" or "post".'),
@@ -241,7 +241,7 @@ export const ED_OPERATIONS: readonly EdOperation[] = [
     fresh: FRESH,
     ...REPLY_OPTIONS,
     includeUrl: SOURCE,
-    threadIds: z.array(z.number().int().positive()).min(1).max(20).describe("Global thread IDs, duplicates read once in first-seen order."),
+    threadIds: z.array(z.number().int().positive()).min(1).max(20).describe("Global IDs in order, deduplicated."),
     view: z.enum(["markdown", "triage", "staff"]).default("markdown").describe("Markdown previews, triage summaries, or staff answers and comments only."),
     ...BUDGET,
     maxCharsPerThread: z.number().int().min(1).max(8000).default(1500).describe("Per Markdown preview, in UTF-16 units."),
