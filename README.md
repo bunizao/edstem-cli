@@ -59,6 +59,24 @@ Ask in plain language, or run the command yourself:
 
 `UNIT` is the course ID or code as Ed shows it. Writes always show a plan and ask first.
 
+## Reviewing threads with MCP
+
+Call `list_threads` or `search_threads` with `includeMeta: true` to distinguish a complete search from one that stopped at a limit. For example, to find unread threads with a small response, pass
+
+```json
+{"courseId":100,"unread":true,"fields":["id","title"],"limit":20,"includeMeta":true}
+```
+
+The result contains `items` and `meta`. Only `stopReason: "end"` confirms completion from the requested offset. A full result set (`result_limit`) may have more matches. A capped scan (`scan_limit`) may have missed matches even if it returned zero items. The offset counts unfiltered threads. Omitting `includeMeta` keeps the original array response.
+
+Pass the global IDs to `get_threads` in batches of up to 20.
+
+```json
+{"threadIds":[5001,5002],"view":"markdown","maxCharsPerThread":1500}
+```
+
+Duplicate IDs count once. Check `errors` for individual failures and use `read_thread` for any preview marked `truncated`. The preview limit is 1–8,000 UTF-16 units per thread (default 1,500). Use `view: "triage"` for titles, dates and staff reply indicators without message bodies.
+
 ## Learn more
 
 - [Install and sign in](https://unicorn.tuuhub.com/docs/edstem/install)
