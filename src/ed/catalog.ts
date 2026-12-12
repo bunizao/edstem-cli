@@ -3,7 +3,7 @@ import { z } from "zod";
 
 import { MCP_TOOL_CATALOG, type McpToolName } from "../mcp/catalog.js";
 import { lessonToMarkdown, slideToMarkdown, threadToMarkdown, validateSlideRange } from "../markdown.js";
-import { getThreads, summaryFields, threadResults } from "./agent-threads.js";
+import { getThreads, summaryFields, threadResults, threadStats } from "./agent-threads.js";
 import type { EdClient } from "./client.js";
 import { markdownToEdDocument } from "./document.js";
 import { listLessonFiles, listThreadFiles } from "./files.js";
@@ -180,6 +180,13 @@ export const ED_OPERATIONS: readonly EdOperation[] = [
     query: z.string().trim().min(1).describe("Words that must all appear (case-insensitive) in title or body."),
   }), async (client, input) =>
     threadResults(client, threadSince(input)), ["courseId", "query"]),
+
+  operation("get_thread_stats", "Count matching threads", "read", z.object(THREAD_LIST_SHAPE)
+    .omit({ fields: true, includeMeta: true, limit: true })
+    .extend({
+      query: z.string().trim().min(1).optional().describe("Same title and body match as search_threads."),
+      groupBy: z.enum(["category", "type"]).optional().describe("Include counts by category or thread type."),
+    }), async (client, input) => threadStats(client, threadSince(input)), ["courseId"]),
 
   operation("get_threads", "Read multiple threads", "read", z.object({
     threadIds: z.array(z.number().int().positive()).min(1).max(20).describe("Global thread IDs, duplicates read once in first-seen order."),

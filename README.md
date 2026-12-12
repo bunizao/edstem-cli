@@ -83,6 +83,8 @@ Duplicate IDs count once. Check `errors` for individual failures and use `read_t
 
 Set `maxChars` (512–1,000,000) on `list_threads`, `search_threads` or `get_threads` to cap the entire JSON payload in UTF-16 units, including escapes and metadata. This excludes the MCP transport envelope. Resume a limited list with `meta.nextCursor` or retry a batch with `meta.remainingIds`. If a single structured row cannot fit, reduce the fields or increase the budget.
 
+For counts only, use `get_thread_stats` with the same course and filters, an optional `query` and optional `groupBy` (`category` or `type`). Answered and unanswered counts cover questions only. Unread and staff-answered counts require explicit Ed flags. Each call counts up to ten pages of 100 threads. Add the counts from each continuation until `meta.complete` is true. A live forum can change between requests.
+
 ## Learn more
 
 - [Install and sign in](https://unicorn.tuuhub.com/docs/edstem/install)

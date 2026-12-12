@@ -117,6 +117,39 @@ describe("stdio MCP adapter", () => {
     expect(JSON.stringify(result)).not.toMatch(/\\ud83c/i);
   });
 
+  it("counts questions separately from posts and groups filtered results without thread bodies", async () => {
+    const fetch = vi.fn<FetchLike>().mockResolvedValue(Response.json({ threads: [
+      { id: 1, type: "question", category: "Exam", title: "Week 1", is_seen: false },
+      { id: 2, type: "question", category: "Exam", title: "Week 2", is_answered: true, is_staff_answered: true },
+      { id: 3, type: "post", category: "__proto__", title: "Week 3" },
+      { id: 4, type: "question", category: "Other", title: "Excluded" },
+    ] }));
+    const client = await connect(new EdClient({ fetch, token: "test-token" }));
+    const result = await client.callTool({
+      name: "get_thread_stats", arguments: { courseId: 100, query: "week", groupBy: "category" },
+    });
+    expect(parseToolResult(result)).toEqual({
+      total: 3, questions: 2, answered: 1, unanswered: 1, unread: 1, staffAnswered: 1,
+      groupBy: "category", groups: { Exam: 2, ["__proto__"]: 1 }, meta: { complete: true, stopReason: "end" },
+    });
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it("continues capped stats without counting the first page twice", async () => {
+    const fetch = vi.fn<FetchLike>().mockImplementation(async url => {
+      const offset = Number(new URL(String(url)).searchParams.get("offset"));
+      return Response.json({ threads: Array.from({ length: offset === 1000 ? 1 : 100 },
+        (_, index) => ({ id: offset + index + 1, type: "post" })) });
+    });
+    const client = await connect(new EdClient({ fetch, token: "test-token" }));
+    const stats = async (cursor?: string) => parseToolResult(await client.callTool({
+      name: "get_thread_stats", arguments: { courseId: 100, cursor },
+    })) as { total: number; meta: { nextCursor?: string } };
+    const first = await stats();
+    expect(first).toMatchObject({ total: 1000, meta: { complete: false, nextCursor: expect.any(String) } });
+    expect(await stats(first.meta.nextCursor)).toMatchObject({ total: 1, meta: { complete: true } });
+  });
+
   it("batches unique IDs in order, caps Markdown and isolates missing threads", async () => {
     const fetch = vi.fn<FetchLike>().mockImplementation(async url => {
       const id = Number(String(url).split("/").pop());

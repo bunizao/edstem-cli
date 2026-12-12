@@ -19,6 +19,7 @@ Choose the narrowest surface for the environment:
 | which units am I in / how are units named here | `edstem units` | `list_courses` / `get_user` | shows id, code, name; copy the code as shown |
 | latest threads / unanswered / category in UNIT | `edstem threads UNIT --limit 20` | `list_threads` | add `--unanswered`, `--unread`, `--category`, `--subcategory` |
 | any threads about <topic> in UNIT | `edstem threads search UNIT <words...>` | `search_threads` | every word must match title or body; add `--since 7d` |
+| count threads or unanswered questions | `edstem threads UNIT` for individual rows | `get_thread_stats` | sum pages via `meta.nextCursor` until complete. Use `groupBy` for category or type counts. |
 | review multiple threads | `edstem threads read ID` per thread | `get_threads` | pass up to 20 unique global IDs from `list_threads` or `search_threads`. Use `includeMeta=true` on lists and searches to check completeness. Check batch errors and truncated previews. |
 | what does thread #N say / read that thread | `edstem threads read UNIT#N` | `read_thread` / `get_course_thread` / `get_thread` | accepts `UNIT#N` or global thread id |
 | what is new since my last catch-up | `edstem threads UNIT --since last` | `show_forum_catchup` | first run: 7d; only complete newest-first listings advance cursor |

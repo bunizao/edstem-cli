@@ -66,6 +66,39 @@ export async function threadResults(client: EdClient, options: ScanOptions & {
   throw new EdInputError("First result exceeds maxChars. Select fewer fields or increase maxChars.");
 }
 
+export async function threadStats(client: EdClient, options: Omit<ScanOptions, "limit"> & {
+  groupBy?: "category" | "type";
+  maxChars?: number;
+}) {
+  const scan = await scanThreads(client, { ...options, limit: Infinity });
+  const counts = { total: 0, questions: 0, answered: 0, unanswered: 0, unread: 0, staffAnswered: 0 };
+  const groups = new Map<string, number>();
+  for (const { thread } of scan.rows) {
+    counts.total++;
+    if (thread.type === "question") {
+      counts.questions++;
+      if (thread.isAnswered) counts.answered++;
+      else counts.unanswered++;
+    }
+    if (!thread.isSeen) counts.unread++;
+    if (thread.isStaffAnswered) counts.staffAnswered++;
+    if (options.groupBy) {
+      const key = thread[options.groupBy];
+      groups.set(key, (groups.get(key) ?? 0) + 1);
+    }
+  }
+  const complete = scan.stopReason === "end";
+  const result = {
+    ...counts,
+    ...(options.groupBy && { groupBy: options.groupBy, groups: Object.fromEntries(groups) }),
+    meta: { complete, stopReason: scan.stopReason, ...(!complete && { nextCursor: await scan.cursorAt(scan.offset) }) },
+  };
+  if (options.maxChars && JSON.stringify(result).length > options.maxChars) {
+    throw new EdInputError("Grouped totals exceed maxChars. Omit groupBy or increase maxChars.");
+  }
+  return result;
+}
+
 function staffMarkdown(thread: Thread): string {
   const replies: string[] = [];
   const visit = (comment: Comment) => {
