@@ -69,6 +69,68 @@ describe("stdio MCP adapter", () => {
     });
   });
 
+  it("batches unique IDs in order, caps Markdown and isolates missing threads", async () => {
+    const fetch = vi.fn<FetchLike>().mockImplementation(async url => {
+      const id = Number(String(url).split("/").pop());
+      if (id === 9) return Response.json({ message: "internal detail" }, { status: 404 });
+      return Response.json({ thread: { id, title: "Long preview", course_id: 100, number: id } });
+    });
+    const client = await connect(new EdClient({ fetch, token: "test-token" }));
+    const result = await client.callTool({
+      name: "get_threads", arguments: { threadIds: [3, 9, 3, 1], maxCharsPerThread: 5 },
+    });
+    expect(parseToolResult(result)).toEqual({
+      items: [3, 1].map(id => ({ id, markdown: expect.stringMatching(/^.{5}$/s), truncated: true })),
+      errors: [{ id: 9, error: "api", status: 404 }],
+      meta: { requested: 3, succeeded: 2, failed: 1 },
+    });
+    expect(fetch).toHaveBeenCalledTimes(3);
+  });
+
+  it("bounds concurrent reads and keeps input order when responses arrive out of order", async () => {
+    let active = 0;
+    let peak = 0;
+    let releaseFirst!: () => void;
+    const first = new Promise<void>(resolve => { releaseFirst = resolve; });
+    const fetch = vi.fn<FetchLike>().mockImplementation(async url => {
+      const id = Number(String(url).split("/").pop());
+      peak = Math.max(peak, ++active);
+      if (id === 1) await first;
+      else await Promise.resolve();
+      if (id === 5) releaseFirst();
+      active--;
+      return Response.json({ thread: { id, number: id, course_id: 100, title: "Preview" } });
+    });
+    const client = await connect(new EdClient({ fetch, token: "test-token" }));
+    const threadIds = [1, 2, 3, 4, 5, 6];
+    const result = await client.callTool({ name: "get_threads", arguments: { threadIds } });
+    expect(peak).toBe(4);
+    expect(parseToolResult(result)).toMatchObject({ items: threadIds.map(id => ({ id, truncated: false })) });
+  });
+
+  it("reports staff replies in triage without sending thread bodies", async () => {
+    const fetch = vi.fn<FetchLike>().mockResolvedValue(Response.json(fixture("thread_detail")));
+    const client = await connect(new EdClient({ fetch, token: "test-token" }));
+    const payload = parseToolResult(await client.callTool({
+      name: "get_threads", arguments: { threadIds: [5001], view: "triage" },
+    }));
+    expect(payload).toMatchObject({ items: [{ id: 5001, endorsement: { hasStaffAnswer: true } }] });
+    expect(JSON.stringify(payload)).not.toContain("macOS");
+  });
+
+  it("rejects excessive batches and private fields before fetching, and propagates auth errors", async () => {
+    const fetch = vi.fn<FetchLike>().mockResolvedValue(Response.json({}, { status: 401 }));
+    const client = await connect(new EdClient({ fetch, token: "test-token" }));
+    for (const [name, args] of [
+      ["get_threads", { threadIds: Array(21).fill(1) }],
+      ["list_threads", { courseId: 100, fields: ["document"] }],
+    ] as const) {
+      expect((await client.callTool({ name, arguments: args })).isError).toBe(true);
+    }
+    expect(fetch).not.toHaveBeenCalled();
+    expect((await client.callTool({ name: "get_threads", arguments: { threadIds: [1] } })).isError).toBe(true);
+  });
+
   it("searches threads client-side across the title and body", async () => {
     const fetch = vi.fn<FetchLike>().mockResolvedValue(
       new Response(JSON.stringify(fixture("course_threads")), { status: 200 })

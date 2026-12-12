@@ -315,7 +315,7 @@ function threadFlags(thread: Thread): string[] {
   ].filter(Boolean);
 }
 
-function projectEndorsement(thread: Thread): JsonObject {
+export function projectEndorsement(thread: Thread): JsonObject {
   const endorsedAnswerIds: number[] = [];
   let staffReplyCount = 0;
   const visit = (comment: Comment): void => {

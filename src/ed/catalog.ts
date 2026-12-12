@@ -3,7 +3,7 @@ import { z } from "zod";
 
 import { MCP_TOOL_CATALOG, type McpToolName } from "../mcp/catalog.js";
 import { lessonToMarkdown, slideToMarkdown, threadToMarkdown, validateSlideRange } from "../markdown.js";
-import { summaryFields, threadResults } from "./agent-threads.js";
+import { getThreads, summaryFields, threadResults } from "./agent-threads.js";
 import type { EdClient } from "./client.js";
 import { markdownToEdDocument } from "./document.js";
 import { listLessonFiles, listThreadFiles } from "./files.js";
@@ -172,6 +172,12 @@ export const ED_OPERATIONS: readonly EdOperation[] = [
     query: z.string().trim().min(1).describe("Words that must all appear (case-insensitive) in title or body."),
   }), async (client, input) =>
     threadResults(client, threadSince(input)), ["courseId", "query"]),
+
+  operation("get_threads", "Read multiple threads", "read", z.object({
+    threadIds: z.array(z.number().int().positive()).min(1).max(20).describe("Global thread IDs, duplicates read once in first-seen order."),
+    view: z.enum(["markdown", "triage"]).default("markdown").describe("Markdown previews or compact titles, dates and staff reply signals."),
+    maxCharsPerThread: z.number().int().min(1).max(8000).default(1500).describe("Per Markdown preview, in UTF-16 units."),
+  }), getThreads, ["threadIds"]),
 
   operation("get_thread", "Get thread", "read", z.object({
     includeHtml: INCLUDE_HTML,

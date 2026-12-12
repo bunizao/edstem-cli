@@ -38,6 +38,10 @@ export const MCP_TOOL_CATALOG = [
     "Compact thread summaries (id, number, title, category, answered state). Use when the user asks what is being discussed; category is top-level and subcategory is second-level, spelled as Ed shows them. Defaults to sort=new (pinned may stay first).",
   ],
   [
+    "get_threads",
+    "Up to 20 threads with per-ID errors. Use when reading multiple global IDs. Check truncated previews with read_thread or use view=triage for staff reply status.",
+  ],
+  [
     "get_thread",
     "One thread with answers and comments (JSON). Use when you need structured thread fields by global threadId; use get_course_thread for course-local #N.",
   ],
