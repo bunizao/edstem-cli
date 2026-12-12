@@ -289,7 +289,8 @@ describe("stdio MCP adapter", () => {
     expect(text).toContain("courseId=FIT2014");
     expect(text).toContain("answered=false");
     expect(text).toContain("limit=5");
-    expect(text).toContain("get_thread");
+    expect(text).toContain("get_threads");
+    expect(text).toContain("includeMeta=true");
   });
 
   it("resolves a course code inside one MCP tool call", async () => {

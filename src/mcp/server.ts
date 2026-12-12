@@ -447,14 +447,14 @@ function triagePrompt(courseId: string, limit: string | undefined): string {
     `Triage the unanswered Ed threads of course ${courseId}.`,
     "",
     `1. Call list_threads with courseId=${courseId}, answered=false, sort="new"`
-      + `, limit=${limit ?? "30"}.`,
-    "2. Call get_thread on every thread returned, using its id.",
+      + `, limit=${limit ?? "30"}, includeMeta=true. Mention any scan or result limit.`,
+    "2. Call get_threads with view=triage in groups of up to 20 global IDs. Report failed IDs separately.",
     "3. Produce a Markdown table with one row per thread and these columns:",
     "   thread number, title, age (how long since createdAt), staff replied"
       + " (yes or no, from endorsement.hasStaffAnswer), suggested next step.",
     "",
     "Order the rows oldest first, keep each suggested next step to one short sentence,"
-      + " and say so plainly if nothing needs attention.",
+      + " and say so plainly if the scan is complete and nothing needs attention.",
   ].join("\n");
 }
 
