@@ -61,10 +61,8 @@ export async function threadResults(client: EdClient, options: ScanOptions & {
   maxSnippets?: number;
   rankByRelevance?: boolean;
 }) {
-  const scan = options.fresh || options.includeMeta || options.cursor || options.maxChars || options.maxTokens ? await scanThreads(client, options) : undefined;
-  const threads = scan ? scan.rows.map(row => row.thread) : await listThreads(client, options);
   const query = options.query?.toLowerCase();
-  const entries = threads.map(thread => {
+  const project = (thread: Thread) => {
     const item = selectFields(thread, options.fields);
     if (options.includeUrl) item.url = client.threadUrl(thread);
     if (query && (options.includeSnippets || options.maxSnippets)) {
@@ -79,17 +77,29 @@ export async function threadResults(client: EdClient, options: ScanOptions & {
         + query.split(/\s+/).filter(word => title.includes(word)).length;
     }
     return { item, score };
-  });
-  // Rank only the consumed prefix so cursors stay in upstream order.
-  const render = (count: number) => entries.slice(0, count).sort((a, b) => b.score - a.score).map(row => row.item);
-  const items = render(entries.length);
+  };
   const encode = (values: Record<string, unknown>[]) => {
     if (options.format !== "compact") return { items: values };
     const requested = options.fields?.map(key => key.split(".")[0]!);
     const columns = [...new Set([...(requested ?? []), ...values.flatMap(value => Object.keys(value))])];
     return { columns, rows: values.map(value => columns.map(key => value[key] ?? null)) };
   };
-  if (!scan || !(options.includeMeta || options.cursor || options.maxChars || options.maxTokens)) return options.format === "compact" ? encode(items) : items;
+  const budgeted = options.maxChars !== undefined || options.maxTokens !== undefined;
+  const envelope = options.includeMeta || options.cursor || budgeted;
+  const projected: ReturnType<typeof project>[] = [];
+  const pageFits = (rows: readonly { thread: Thread }[]) => {
+    for (let i = projected.length; i < rows.length; i++) projected.push(project(rows[i]!.thread));
+    return fits(encode(projected.map(row => row.item)), options);
+  };
+  const scan = options.fresh || envelope
+    ? await scanThreads(client, options, budgeted ? pageFits : undefined)
+    : undefined;
+  const threads = scan ? scan.rows.map(row => row.thread) : await listThreads(client, options);
+  const entries = threads.map((thread, i) => projected[i] ?? project(thread));
+  // Rank only the consumed prefix so cursors stay in upstream order.
+  const render = (count: number) => entries.slice(0, count).sort((a, b) => b.score - a.score).map(row => row.item);
+  const items = render(entries.length);
+  if (!scan || !envelope) return options.format === "compact" ? encode(items) : items;
   const { stopReason } = scan;
   const complete = stopReason === "end";
   const result = { ...encode(items), meta: { returned: items.length, complete, stopReason,

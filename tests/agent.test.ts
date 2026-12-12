@@ -108,4 +108,15 @@ describe("agent reads", () => {
     expect(await runOperation(op, client, { ...args, fresh: true })).toMatchObject({ cache: { source: "live" } });
     expect(fetch).toHaveBeenCalledTimes(2);
   });
+
+  it("stops sparse searches before fetching another page when the first already exceeds budget", async () => {
+    const { run, fetch } = setup(() => ({ threads: Array.from({ length: 100 }, (_, i) => ({
+      id: i + 1, title: i < 5 ? "match " + "a".repeat(220) : "other",
+    })) }));
+    const result = await run("search_threads", {
+      courseId: 7, query: "match", fields: ["id", "title"], maxChars: 512,
+    });
+    expect(result).toMatchObject({ items: [{ id: 1 }], meta: { stopReason: "budget_limit" } });
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
 });
