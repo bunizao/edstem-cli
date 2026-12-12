@@ -3,6 +3,7 @@ import { z } from "zod";
 
 import { MCP_TOOL_CATALOG, type McpToolName } from "../mcp/catalog.js";
 import { lessonToMarkdown, slideToMarkdown, threadToMarkdown, validateSlideRange } from "../markdown.js";
+import { summaryFields, threadResults } from "./agent-threads.js";
 import type { EdClient } from "./client.js";
 import { markdownToEdDocument } from "./document.js";
 import { listLessonFiles, listThreadFiles } from "./files.js";
@@ -13,7 +14,6 @@ import {
   listCurrentActivity,
   listGrades,
   listLessons,
-  listThreads,
   parseSinceValue,
   readLessons,
   resolveCourseId,
@@ -30,7 +30,6 @@ import {
   projectQuestionResponse,
   projectSlide,
   projectThreadDetail,
-  projectThreadSummary,
   projectGrade,
 } from "./projections.js";
 
@@ -45,6 +44,9 @@ export const COURSE_REFERENCE = z.union([
   z.string().trim().min(1),
 ]).describe("Course ID, unit code as Ed shows it, or unit name.");
 const THREAD_LIST_SHAPE = {
+  unread: z.boolean().optional().describe("True for unseen threads only."),
+  fields: z.array(z.enum(summaryFields)).min(1).max(summaryFields.length).optional().describe("Only these summary fields. Include id for follow-up reads."),
+  includeMeta: z.boolean().optional().describe("Return {items, meta} with complete and stopReason. Use for exhaustive searches."),
   answered: z.boolean().optional().describe("True for answered, false for unanswered; omit for both."),
   category: z.string().trim().min(1).optional().describe("Exact top-level category as Ed shows it."),
   courseId: COURSE_REFERENCE,
@@ -163,13 +165,13 @@ export const ED_OPERATIONS: readonly EdOperation[] = [
     projectSlide(await client.fetchSlide(slideId)), ["slideId"]),
 
   operation("list_threads", "List threads", "read", z.object(THREAD_LIST_SHAPE), async (client, input) =>
-    (await listThreads(client, threadSince(input))).map(projectThreadSummary), ["courseId"]),
+    threadResults(client, threadSince(input)), ["courseId"]),
 
   operation("search_threads", "Search threads", "read", z.object({
     ...THREAD_LIST_SHAPE,
     query: z.string().trim().min(1).describe("Words that must all appear (case-insensitive) in title or body."),
   }), async (client, input) =>
-    (await listThreads(client, threadSince(input))).map(projectThreadSummary), ["courseId", "query"]),
+    threadResults(client, threadSince(input)), ["courseId", "query"]),
 
   operation("get_thread", "Get thread", "read", z.object({
     includeHtml: INCLUDE_HTML,

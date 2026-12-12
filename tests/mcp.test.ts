@@ -39,6 +39,36 @@ describe("stdio MCP adapter", () => {
     expect(JSON.stringify(result)).not.toContain("\n  ");
   });
 
+  it("keeps explicitly selected fields and filters unread threads before projection", async () => {
+    const fetch = vi.fn<FetchLike>().mockImplementation(async () => Response.json({ threads: [
+      { id: 1, course_id: 100, title: "Seen", is_seen: true },
+      { id: 2, course_id: 100, title: "Unread", is_seen: false },
+    ] }));
+    const client = await connect(new EdClient({ fetch, token: "test-token" }));
+    const args = { courseId: 100, unread: true, fields: ["id", "courseId"] };
+    const items = [{ id: 2, courseId: 100 }];
+    expect(parseToolResult(await client.callTool({ name: "list_threads", arguments: args }))).toEqual(items);
+    expect(parseToolResult(await client.callTool({
+      name: "list_threads", arguments: { ...args, includeMeta: true },
+    }))).toEqual({ items, meta: { returned: 1, complete: true, stopReason: "end" } });
+    expect(parseToolResult(await client.callTool({
+      name: "list_threads", arguments: { ...args, includeMeta: true, limit: 1 },
+    }))).toMatchObject({ meta: { complete: false, stopReason: "result_limit" } });
+  });
+
+  it("distinguishes a capped empty search from an exhaustive miss", async () => {
+    const fetch = vi.fn<FetchLike>().mockImplementation(async () => Response.json({
+      threads: Array.from({ length: 100 }, (_, id) => ({ id: id + 1, title: "Other" })),
+    }));
+    const client = await connect(new EdClient({ fetch, token: "test-token" }));
+    const result = await client.callTool({
+      name: "search_threads", arguments: { courseId: 100, query: "needle", includeMeta: true },
+    });
+    expect(parseToolResult(result)).toEqual({
+      items: [], meta: { returned: 0, complete: false, stopReason: "scan_limit" },
+    });
+  });
+
   it("searches threads client-side across the title and body", async () => {
     const fetch = vi.fn<FetchLike>().mockResolvedValue(
       new Response(JSON.stringify(fixture("course_threads")), { status: 200 })

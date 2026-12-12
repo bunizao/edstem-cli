@@ -565,7 +565,7 @@ function compactMcpPayload(
     }
     return copy;
   }
-  if (COURSE_LIST_OPERATIONS.has(operationName) && Array.isArray(payload)) {
+  if (!input.fields && COURSE_LIST_OPERATIONS.has(operationName) && Array.isArray(payload)) {
     // When the caller already passed a numeric courseId, every row's courseId is redundant;
     // when they passed a unit code, keep resolved numeric courseId on row 0 and drop repeats.
     const dropAll = typeof input.courseId === "number";
