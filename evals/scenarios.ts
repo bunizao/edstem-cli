@@ -192,6 +192,13 @@ export const SCENARIOS: Scenario[] = [
     check: (answer) => /\bnot allowed/i.test(answer) && /b\s?17/i.test(answer),
   },
   {
+    id: "long-forum-2", family: "forum",
+    ask: "What have staff said on the FIT1045 forum about using the walrus operator in the assignment?",
+    format: "<allowed, not allowed or never mentioned>; <what you have to do for it, or none>",
+    truth: "allowed; add a comment that says what the line does",
+    check: (answer) => /allowed/i.test(answer) && !/not allowed/i.test(answer) && /comment/i.test(answer),
+  },
+  {
     id: "count", family: "forum",
     ask: "How many questions (not posts) have been asked in the FIT2004 \"Assignment 1\" category this semester, and how many of those are still unanswered? A comment under a question is not an answer.",
     format: "<questions>; <unanswered>",

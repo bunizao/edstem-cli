@@ -179,6 +179,10 @@ function planted(): Draft[] {
       { author: student(77), hours: 1, body: "It runs in the browser so I do not see why not." },
       { author: 202, hours: 6, body: "Not in the tests: Replit is blocked there. Borrow a loan laptop from the desk in room B17 instead." },
     ]),
+    q(INTRO, "walrus", "03-06", "17:05", "Assignment", "Walrus operator in the assignment", "Can we use the walrus operator, or is it too new for this unit?", [
+      { author: student(78), hours: 2, body: "Better not, it was not in the lectures." },
+      { author: 203, hours: 15, body: "You can use it, as long as you add a comment that says what the line does." },
+    ]),
 
     news(OOD, "room-new", "04-20", "09:30", "Week 8 applied class: room change", "In Week 8 the applied class moves to room 116 in Learning Village. Same time as usual."),
     { ...news(OOD_OLD, "room-old", "03-03", "09:30", "Week 8 applied class: room change", "In Week 8 the applied class moves to room 134 in the Lecture Theatre Block."), at: iso(Date.parse("2025-09-15T09:30:00+10:00")) },
