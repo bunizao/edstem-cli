@@ -24,7 +24,7 @@ export function validateSlideRange(options: Pick<LessonMarkdownOptions, "fromSli
   }
 }
 
-export function threadToMarkdown(thread: Thread): string {
+export function threadToMarkdown(thread: Thread, options: { includePost?: boolean } = {}): string {
   const lines = [`# #${thread.number} ${thread.title}`, ""];
   addMetadata(lines, "Thread ID", thread.id);
   addMetadata(lines, "Course ID", thread.courseId);
@@ -33,7 +33,8 @@ export function threadToMarkdown(thread: Thread): string {
   addMetadata(lines, "Created", formatTimestamp(thread.createdAt));
   addMetadata(lines, "Updated", formatTimestamp(thread.updatedAt));
   addMetadata(lines, "Flags", threadFlags(thread).join(", "));
-  lines.push("", "## Post", "", renderEdText(thread.document || thread.content), "");
+  if (options.includePost !== false) lines.push("", "## Post", "", renderEdText(thread.document || thread.content), "");
+  else lines.push("");
   appendComments(lines, "Answers", thread.answers);
   appendComments(lines, "Comments", thread.comments);
   return `${lines.join("\n").trimEnd()}\n`;

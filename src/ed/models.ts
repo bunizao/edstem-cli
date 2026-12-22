@@ -190,6 +190,7 @@ export interface Thread {
   isPrivate: boolean;
   isEndorsed: boolean;
   isAnswered: boolean;
+  isStaffAnswered?: boolean;
   isAnonymous: boolean;
   isLocked: boolean;
   isSeen: boolean;

@@ -9,6 +9,7 @@ const RELATIVE_UNIT_MS: Record<string, number> = {
 
 export interface ThreadFilterOptions {
   answered?: boolean;
+  hasStaffAnswer?: boolean;
   unread?: boolean;
   category?: string;
   query?: string;
@@ -39,6 +40,7 @@ export function compileThreadFilter(
   const since = options.since?.getTime();
 
   if (
+    options.hasStaffAnswer === undefined &&
     answered === undefined &&
     !unread &&
     category === undefined &&
@@ -51,6 +53,7 @@ export function compileThreadFilter(
   }
 
   return (thread: Thread): boolean => {
+    if (options.hasStaffAnswer !== undefined && thread.isStaffAnswered !== options.hasStaffAnswer) return false;
     if (unread && thread.isSeen) {
       return false;
     }
@@ -94,6 +97,7 @@ export function compileRawThreadFilter(options: ThreadFilterOptions = {}): RawTh
   const sinceMs = options.since?.getTime();
 
   if (
+    options.hasStaffAnswer === undefined &&
     answered === undefined &&
     !unread &&
     category === undefined &&
@@ -109,6 +113,7 @@ export function compileRawThreadFilter(options: ThreadFilterOptions = {}): RawTh
     sinceMs,
     matchesRaw: (raw: Record<string, unknown>): boolean => {
       // Ed omits read state on some payloads; only an explicit false means unseen.
+      if (options.hasStaffAnswer !== undefined && raw.is_staff_answered !== options.hasStaffAnswer) return false;
       if (unread && raw.is_seen !== false) {
         return false;
       }
@@ -155,7 +160,7 @@ export function filterThreads(
 
 /** True when the options narrow the list, so one Ed page may not hold enough matches. */
 export function hasThreadFilters(options: ThreadFilterOptions): boolean {
-  return Boolean(options.unread) || options.answered !== undefined ||
+  return options.hasStaffAnswer !== undefined || Boolean(options.unread) || options.answered !== undefined ||
     options.since !== undefined ||
     Boolean(normalizeFilter(options.category)) ||
     Boolean(normalizeFilter(options.subcategory)) ||

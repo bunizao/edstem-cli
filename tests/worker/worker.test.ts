@@ -97,6 +97,14 @@ describe("Cloudflare Worker MCP", () => {
     const listPayload = await listResponse.json() as any;
     expect(listPayload.result.tools.some((tool: any) => tool.name === "list_courses")).toBe(true);
 
+    const minimal = await fetchWorker(
+      modernRequest("tools/list", { _meta: CLIENT_META }, { Authorization: "Bearer ed-access-token" }),
+      { ...env, EDSTEM_MCP_PROFILE: "minimal" }
+    );
+    const limited = await minimal.json() as { result: { tools: { name: string }[] } };
+    expect(limited.result.tools).toHaveLength(6);
+    expect(limited.result.tools.some(tool => tool.name === "get_thread_stats")).toBe(false);
+
     const callResponse = await fetchWorker(
       modernRequest(
         "tools/call",
