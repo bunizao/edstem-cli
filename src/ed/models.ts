@@ -190,6 +190,8 @@ export interface Thread {
   isPrivate: boolean;
   isEndorsed: boolean;
   isAnswered: boolean;
+  /** Staff answered it, not only a classmate. Thread lists say so without their replies. */
+  isStaffAnswered?: boolean;
   isAnonymous: boolean;
   isLocked: boolean;
   isSeen: boolean;
