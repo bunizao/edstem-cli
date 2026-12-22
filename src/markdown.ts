@@ -199,7 +199,7 @@ function threadFlags(thread: Thread): string[] {
   return [
     thread.isPinned ? "pinned" : "",
     thread.isPrivate ? "private" : "",
-    thread.isAnswered ? "answered" : "",
+    thread.isStaffAnswered ? "staff answered" : thread.isAnswered ? "answered" : "",
     thread.isEndorsed ? "endorsed" : "",
     thread.isAnonymous ? "anonymous" : "",
     thread.isLocked ? "locked" : "",

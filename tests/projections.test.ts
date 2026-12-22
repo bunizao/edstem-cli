@@ -48,6 +48,19 @@ describe("agent projections", () => {
     expect(result).not.toHaveProperty("answers");
   });
 
+  it("says when staff answered, not only a classmate", async () => {
+    const fetch = vi.fn<FetchLike>().mockResolvedValue(new Response(JSON.stringify({
+      threads: [
+        { id: 1, title: "By staff", is_answered: true, is_staff_answered: true },
+        { id: 2, title: "By a classmate", is_answered: true, is_student_answered: true, is_staff_answered: false },
+      ],
+      users: [],
+    }), { status: 200 }));
+    const threads = await new EdClient({ fetch, token: "secret" }).fetchThreads(100);
+
+    expect(threads.map((thread) => projectThreadSummary(thread).flags)).toEqual([["staff answered"], ["answered"]]);
+  });
+
   it("surfaces read state only when Ed says a thread is unseen", async () => {
     const fetch = vi.fn<FetchLike>().mockResolvedValue(new Response(JSON.stringify({
       threads: [
