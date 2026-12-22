@@ -1,69 +1,76 @@
-// Rows to a Markdown report: per version, per family and per question, with 95% intervals.
-import type { Family } from "./scenarios.ts";
+// Rows to a Markdown report. The sample is the questions, not the runs: asking one question eight
+// times says a lot about that question and nothing about the next one.
+import { names, QUESTIONS, right, type Verdict } from "./grade.ts";
 
 export interface Row {
-  arm: string; id: string; family: Family; trial: number; pass: boolean; answer: string | null; reply: string;
+  arm: string; id: string; trial: number; reply: string; verdict?: Verdict;
   calls: { tool: string; input: unknown; failed: boolean; chars: number; text?: string }[];
-  input: number; output: number; cost: number; ms: number; error?: string;
+  input: number; output: number; cost: number; judge: number; ms: number; error?: string;
 }
 export interface Weight { arm: string; tools: number; params: number; chars: number }
 
 const mean = (values: number[]): number => values.reduce((sum, value) => sum + value, 0) / Math.max(1, values.length);
 const percent = (value: number): string => `${Math.round(value * 100)}%`;
 const table = (head: string[], rows: string[][]): string => [head, head.map(() => "---"), ...rows].map((cells) => `| ${cells.join(" | ")} |`).join("\n");
+const passed = (row: Row): number => Number(row.verdict !== undefined && right(row.verdict));
 
-/** Wilson's 95% interval, which stays honest at 0 of n and n of n. */
-export function interval(passes: number, runs: number): [number, number] {
-  if (runs === 0) return [0, 1];
-  const z = 1.96;
-  const p = passes / runs;
-  const centre = (p + (z * z) / (2 * runs)) / (1 + (z * z) / runs);
-  const half = (z * Math.sqrt((p * (1 - p)) / runs + (z * z) / (4 * runs * runs))) / (1 + (z * z) / runs);
-  return [Math.max(0, centre - half), Math.min(1, centre + half)];
+/** Mean over questions with a 95% margin from how much the questions differ from each other. */
+export function spread(values: number[]): { mean: number; margin: number } {
+  const n = values.length;
+  if (n < 2) return { margin: 1, mean: mean(values) };
+  const centre = mean(values);
+  const t = 1.96 + 2.37 / (n - 1) + 2.8 / (n - 1) ** 2;
+  const margin = t * Math.sqrt(values.reduce((sum, value) => sum + (value - centre) ** 2, 0) / (n - 1) / n);
+  // Seeing no difference in n questions still allows one in up to 3/n of all questions.
+  return { margin: Math.min(1, Math.max(margin, 3 / n)), mean: centre };
 }
 
-/** Difference in pass rate over the questions both versions answered, each question counted alike. */
-export function difference(rows: Row[], base: string, arm: string): { delta: number; margin: number } | null {
-  const rate = (name: string, id: string) => {
-    const cell = rows.filter((row) => row.arm === name && row.id === id);
-    return cell.length ? { n: cell.length, p: mean(cell.map((row) => Number(row.pass))) } : null;
-  };
-  const pairs = [...new Set(rows.map((row) => row.id))].map((id) => [rate(base, id), rate(arm, id)] as const).filter((pair) => pair[0] && pair[1]);
-  if (pairs.length === 0) return null;
-  // A cell at 0 or 1 still has uncertainty: add one pass and one failure for the variance only.
-  const variance = (cell: { n: number; p: number }): number => { const p = (cell.p * cell.n + 1) / (cell.n + 2); return (p * (1 - p)) / cell.n; };
-  return {
-    delta: mean(pairs.map(([a, b]) => b!.p - a!.p)),
-    margin: 1.96 * Math.sqrt(pairs.reduce((sum, [a, b]) => sum + variance(a!) + variance(b!), 0)) / pairs.length,
-  };
+/** Each question's rate of right answers in one version. */
+function rates(rows: Row[], arm: string, value: (row: Row) => number = passed): Map<string, number> {
+  const cells = new Map<string, number[]>();
+  for (const row of rows) if (row.arm === arm) cells.set(row.id, [...(cells.get(row.id) ?? []), value(row)]);
+  return new Map([...cells].map(([id, values]) => [id, mean(values)]));
 }
 
-export function report(all: Row[], weights: Weight[], arms: { name: string; commit: string }[], run?: { model: string; preload: boolean }): string {
+/** Second version minus the first, over the questions both answered. */
+export function difference(rows: Row[], base: string, arm: string): { mean: number; margin: number; better: number; worse: number } | null {
+  const [left, right] = [rates(rows, base), rates(rows, arm)];
+  const deltas = [...left].filter(([id]) => right.has(id)).map(([id, rate]) => right.get(id)! - rate);
+  if (deltas.length === 0) return null;
+  return { ...spread(deltas), better: deltas.filter((delta) => delta > 0).length, worse: deltas.filter((delta) => delta < 0).length };
+}
+
+export function report(all: Row[], weights: Weight[], arms: { name: string; commit: string }[], run?: { judge: string; model: string; preload: boolean }): string {
   const rows = all.filter((row) => !row.error);
-  const names = arms.map((arm) => arm.name);
-  const of = (arm: string, test: (row: Row) => boolean = () => true): Row[] => rows.filter((row) => row.arm === arm && test(row));
-  const score = (cell: Row[]): string => {
-    const passes = cell.filter((row) => row.pass).length;
-    const [low, high] = interval(passes, cell.length);
-    return cell.length ? `${passes}/${cell.length}, ${percent(passes / cell.length)} (${Math.round(low * 100)} to ${Math.round(high * 100)})` : "none";
-  };
+  const versions = arms.map((arm) => arm.name);
   const text = ["## Tool list", "", table(["Version", "Commit", "Tools", "Parameters", "Characters"], weights.map((weight, i) => [weight.arm, arms[i]!.commit.slice(0, 7), String(weight.tools), String(weight.params), weight.chars.toLocaleString("en")]))];
   if (rows.length === 0) return `${text.join("\n")}\n`;
 
-  text.push("", `## Answers (${run?.model}, tools ${run?.preload ? "all loaded at the start" : "looked up first, as in Claude Code"})`, "",
-    table(["Version", "Right answers (95% interval)", "Against the first", "Input tokens", "Tool calls", "Failed calls", "Seconds", "Cost a run"], names.map((name, i) => {
-      const cell = of(name);
-      const against = i ? difference(rows, names[0]!, name) : null;
-      return [name, score(cell), against ? `${against.delta >= 0 ? "+" : ""}${Math.round(against.delta * 100)} ± ${Math.round(against.margin * 100)} points` : "",
-        Math.round(mean(cell.map((row) => row.input))).toLocaleString("en"), mean(cell.map((row) => row.calls.length)).toFixed(1),
-        mean(cell.map((row) => row.calls.filter((call) => call.failed).length)).toFixed(2), String(Math.round(mean(cell.map((row) => row.ms)) / 1000)), `$${mean(cell.map((row) => row.cost)).toFixed(4)}`];
-    })));
-  const families = [...new Set(rows.map((row) => row.family))];
-  text.push("", "## By family", "", table(["Family", ...names], families.map((family) => [family, ...names.map((name) => score(of(name, (row) => row.family === family)))])));
-  text.push("", "## By question", "", table(["Question", ...names], [...new Set(rows.map((row) => row.id))].map((id) => [id, ...names.map((name) => {
-    const cell = of(name, (row) => row.id === id);
-    return `${cell.filter((row) => row.pass).length}/${cell.length}, ${Math.round(mean(cell.map((row) => row.input)) / 1000)}k`;
-  })])));
+  const question = new Map(QUESTIONS.map((entry) => [entry.id, entry]));
+  const asked = new Set(rows.map((row) => row.id)).size;
+  const points = (value: number): string => `${value >= 0 ? "+" : ""}${Math.round(value * 100)}`;
+  text.push("", `## Answers (${asked} questions, ${run?.model}, tools ${run?.preload ? "all loaded at the start" : "looked up first, as in Claude Code"}, graded by ${run?.judge})`, "",
+    table(["Version", "Right", "Against the first", "Questions better, worse", "Points stated", "Says something false", "Names the thread", "Answer first", "Words"], versions.map((name, i) => {
+      const cell = rows.filter((row) => row.arm === name);
+      const own = spread([...rates(rows, name).values()]);
+      const against = i ? difference(rows, versions[0]!, name) : null;
+      const found = cell.filter((row) => question.get(row.id)?.threads.length);
+      return [name, `${percent(own.mean)} ± ${Math.round(own.margin * 100)}`, against ? `${points(against.mean)} ± ${Math.round(against.margin * 100)}` : "", against ? `${against.better}, ${against.worse}` : "",
+        percent(mean(cell.flatMap((row) => row.verdict?.points.map((point) => Number(point === "stated")) ?? []))), percent(mean(cell.map((row) => Number((row.verdict?.false.length ?? 0) > 0)))),
+        percent(mean(found.map((row) => Number(names(question.get(row.id)!, row.reply))))), percent(mean(cell.map((row) => Number(row.verdict?.direct)))), String(Math.round(mean(cell.map((row) => row.reply.split(/\s+/).length))))];
+    })),
+    "", "Right: every expected point is stated and nothing in the reply is false. ± is a 95% margin over questions; a difference smaller than it is noise.");
+  text.push("", "## Cost of an answer", "", table(["Version", "Input tokens", "Tool calls", "Failed calls", "Seconds", "Cost", "Cost of grading"], versions.map((name) => {
+    const cell = rows.filter((row) => row.arm === name);
+    const average = (value: (row: Row) => number): number => mean(cell.map(value));
+    return [name, Math.round(average((row) => row.input)).toLocaleString("en"), average((row) => row.calls.length).toFixed(1), average((row) => row.calls.filter((call) => call.failed).length).toFixed(2),
+      String(Math.round(average((row) => row.ms) / 1000)), `$${average((row) => row.cost).toFixed(4)}`, `$${average((row) => row.judge).toFixed(4)}`];
+  })));
+  const byArm = versions.map((name) => rates(rows, name));
+  const ids = QUESTIONS.map((entry) => entry.id).filter((id) => byArm.some((arm) => arm.has(id)));
+  const same = ids.filter((id) => new Set(byArm.map((arm) => arm.get(id))).size === 1);
+  text.push("", "## Questions on which the versions differ", "", table(["Question", ...versions], ids.filter((id) => !same.includes(id)).map((id) => [id, ...byArm.map((arm) => arm.has(id) ? percent(arm.get(id)!) : "")])),
+    "", `The same in every version: ${same.filter((id) => byArm[0]!.get(id) === 1).length} always right, ${same.filter((id) => byArm[0]!.get(id) === 0).length} never right (${same.filter((id) => byArm[0]!.get(id) === 0).join(", ") || "none"}).`);
   const errors = all.length - rows.length;
   if (errors) text.push("", `${errors} runs stopped for a reason outside the server and are not counted.`);
   return `${text.join("\n")}\n`;

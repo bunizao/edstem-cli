@@ -5,7 +5,7 @@
 import { build } from "esbuild";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
-import { execFileSync, spawn } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -13,31 +13,31 @@ import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 
 import { report, type Row, type Weight } from "./report.ts";
-import { closingLine, promptFor, SCENARIOS, type Scenario } from "./scenarios.ts";
+import { claude } from "./claude.ts";
+import { grade, type Question, QUESTIONS } from "./grade.ts";
 import type { View } from "./server.ts";
+import { NOW_TEXT } from "./world.ts";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const { values: options } = parseArgs({
   options: {
     arm: { type: "string", multiple: true, default: [] },
+    judge: { type: "string", default: "claude-haiku-5-5" },
     "max-usd": { type: "string", default: "1" },
     model: { type: "string", default: "claude-haiku-5-5" },
     only: { type: "string" },
     out: { type: "string" },
     parallel: { type: "string", default: "8" },
     preload: { type: "boolean", default: false },
-    trials: { type: "string", default: "3" },
+    trials: { type: "string", default: "2" },
     weigh: { type: "boolean", default: false },
   },
 });
 
-interface Arm { name: string; commit: string; bundle: string; view?: string }
+/** An arm without a bundle answers with no tools at all: what the model knows by itself. */
+interface Arm { name: string; commit: string; bundle?: string; view?: string }
 
-const SYSTEM = [
-  "You are a study assistant for one university student. Their Ed Discussion account is connected through the edstem tools.",
-  "It is Wednesday 22 April 2026, 10:00 in Melbourne, whatever other date you are given.",
-  "Look things up before you answer. Say so plainly when something cannot be found.",
-].join(" ");
+const SYSTEM = `You are a study assistant for one university student. Their Ed Discussion account is connected through the edstem tools. It is ${NOW_TEXT}, whatever other date you are given.`;
 
 const git = (...args: string[]): string => execFileSync("git", args, { cwd: root, encoding: "utf8" }).trim();
 
@@ -45,6 +45,7 @@ const git = (...args: string[]): string => execFileSync("git", args, { cwd: root
 async function prepare(spec: string, out: string): Promise<Arm> {
   const [, name, ref, viewFile] = /^([\w-]+)=([^,]+)(?:,(.+))?$/.exec(spec) ?? [];
   if (!name || !ref) throw new Error(`--arm ${spec}: expected name=ref or name=ref,view.json`);
+  if (ref === "none") return { commit: "", name };
   const commit = git("rev-parse", "--verify", `${ref}^{commit}`);
   if (git("rev-parse", `${commit}:package-lock.json`) !== git("rev-parse", "HEAD:package-lock.json")) {
     console.error(`${name}: ${ref} has another package-lock.json; it is built with the packages installed here.`);
@@ -75,7 +76,7 @@ async function prepare(spec: string, out: string): Promise<Arm> {
 function command(arm: Arm, trace?: string): { command: string; args: string[] } {
   const input = JSON.stringify({ trace, view: arm.view });
   return { args: [
-    "-i", process.execPath, "--no-warnings", "--permission", `--allow-fs-read=${path.dirname(arm.bundle)}`, ...(trace ? [`--allow-fs-write=${trace}`] : []),
+    "-i", process.execPath, "--no-warnings", "--permission", `--allow-fs-read=${path.dirname(arm.bundle!)}`, ...(trace ? [`--allow-fs-write=${trace}`] : []),
     "--input-type=module", "-e", `const { start } = await import(${JSON.stringify(`file://${arm.bundle}`)}); await start(${input});`,
   ], command: "env" };
 }
@@ -89,55 +90,37 @@ async function toolsOf(arm: Arm) {
 }
 
 async function weigh(arm: Arm): Promise<Weight> {
-  const tools = await toolsOf(arm);
+  const tools = arm.bundle ? await toolsOf(arm) : [];
   return { arm: arm.name, chars: JSON.stringify(tools).length, params: tools.reduce((sum, tool) => sum + Object.keys(tool.inputSchema.properties ?? {}).length, 0), tools: tools.length };
 }
 
-interface ClaudeEvent {
-  type: string; subtype?: string; is_error?: boolean; result?: string; total_cost_usd?: number;
-  message?: { content?: { type: string; text?: string }[] };
-  usage?: { input_tokens?: number; cache_creation_input_tokens?: number; cache_read_input_tokens?: number; output_tokens?: number };
-}
-
-async function ask(arm: Arm, scenario: Scenario, trial: number): Promise<Row> {
+async function ask(arm: Arm, question: Question, trial: number): Promise<Row> {
   const dir = mkdtempSync(path.join(tmpdir(), "edstem-eval-"));
   const trace = path.join(dir, "trace.ndjson");
+  const row: Row = { arm: arm.name, calls: [], cost: 0, id: question.id, input: 0, judge: 0, ms: 0, output: 0, reply: "", trial };
   const started = Date.now();
-  const row: Row = { answer: null, arm: arm.name, calls: [], cost: 0, family: scenario.family, id: scenario.id, input: 0, ms: 0, output: 0, pass: false, reply: "", trial };
   try {
     writeFileSync(trace, "");
     const config = path.join(dir, "mcp.json");
-    writeFileSync(config, JSON.stringify({ mcpServers: { edstem: command(arm, trace) } }));
+    writeFileSync(config, JSON.stringify({ mcpServers: arm.bundle ? { edstem: command(arm, trace) } : {} }));
     // Claude Code looks MCP tools up by name before it loads them. --preload loads them all at the
     // start instead, as chat apps without a tool search do.
-    const child = spawn("claude", [
-      "-p", promptFor(scenario), "--model", options.model, "--system-prompt", SYSTEM, "--mcp-config", config, "--strict-mcp-config",
-      "--tools", options.preload ? "" : "ToolSearch", "--allowedTools", "mcp__edstem", "--permission-mode", "dontAsk", "--max-turns", "40",
-      "--setting-sources", "", "--disable-slash-commands", "--no-session-persistence", "--output-format", "stream-json", "--verbose",
-    ], { cwd: dir, stdio: ["ignore", "pipe", "pipe"] });
-    let out = "";
-    let err = "";
-    child.stdout.setEncoding("utf8").on("data", (chunk: string) => { out += chunk; });
-    child.stderr.setEncoding("utf8").on("data", (chunk: string) => { err += chunk; });
-    const timer = setTimeout(() => child.kill("SIGKILL"), 300_000);
-    const code = await new Promise<number | null>((resolve, reject) => { child.on("close", resolve); child.on("error", reject); });
-    clearTimeout(timer);
-    const events = out.split("\n").filter((line) => line.startsWith("{")).map((line) => JSON.parse(line) as ClaudeEvent);
-    const result = events.findLast((event) => event.type === "result");
-    if (!result) throw new Error(`claude exited ${code}: ${err.slice(-200)}`);
-    row.cost = result.total_cost_usd ?? 0;
-    row.input = (result.usage?.input_tokens ?? 0) + (result.usage?.cache_creation_input_tokens ?? 0) + (result.usage?.cache_read_input_tokens ?? 0);
-    row.output = result.usage?.output_tokens ?? 0;
-    // Running out of turns is a failed answer. Anything else that stops a run is not the server's fault.
-    if (result.is_error && result.subtype !== "error_max_turns") throw new Error(`${result.subtype}: ${(result.result ?? "").slice(0, 200)}`);
-    row.reply = result.result ?? "";
-    row.answer = closingLine(row.reply);
-    row.pass = row.answer !== null && scenario.check(row.answer);
+    const result = await claude(question.ask, dir, [
+      "--model", options.model, "--system-prompt", SYSTEM, "--mcp-config", config, "--tools", options.preload || !arm.bundle ? "" : "ToolSearch",
+      "--allowedTools", "mcp__edstem", "--permission-mode", "dontAsk", "--max-turns", "40",
+    ]);
+    row.cost = result.cost;
+    row.input = result.input;
+    row.output = result.output;
+    row.ms = Date.now() - started;
+    row.reply = result.text;
+    const graded = await grade(question, row.reply, dir, options.judge);
+    row.judge = graded.cost;
+    row.verdict = graded.verdict;
   } catch (error) {
     row.error = error instanceof Error ? error.message : String(error);
   }
   row.calls = readFileSync(trace, "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line) as Row["calls"][number]);
-  row.ms = Date.now() - started;
   rmSync(dir, { force: true, recursive: true });
   return row;
 }
@@ -166,9 +149,9 @@ if (options.weigh) {
   const rows = existsSync(file) ? readFileSync(file, "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line) as Row).filter((row) => !row.error) : [];
   const done = new Set(rows.map((row) => `${row.arm} ${row.id} ${row.trial}`));
   const only = options.only?.split(",");
-  const scenarios = SCENARIOS.filter((scenario) => !only || only.includes(scenario.id) || only.includes(scenario.family));
-  const queue = Array.from({ length: Number(options.trials) }, (_, trial) => scenarios.flatMap((scenario) => arms.map((arm) => ({ arm, scenario, trial })))).flat()
-    .filter(({ arm, scenario, trial }) => !done.has(`${arm.name} ${scenario.id} ${trial}`));
+  const questions = QUESTIONS.filter((question) => !only || only.includes(question.id) || only.includes(question.unit));
+  const queue = Array.from({ length: Number(options.trials) }, (_, trial) => questions.flatMap((question) => arms.map((arm) => ({ arm, question, trial })))).flat()
+    .filter(({ arm, question, trial }) => !done.has(`${arm.name} ${question.id} ${trial}`));
   const limit = Number(options["max-usd"]);
   let spent = 0;
   let running = 0;
@@ -181,15 +164,15 @@ if (options.weigh) {
       const next = queue.shift();
       if (!next) return;
       running += 1;
-      const row = await ask(next.arm, next.scenario, next.trial);
+      const row = await ask(next.arm, next.question, next.trial);
       running -= 1;
-      spent += row.cost;
+      spent += row.cost + row.judge;
       rows.push(row);
       appendFileSync(file, `${JSON.stringify(row)}\n`);
       if (row.error) console.error(`${row.arm} ${row.id}: ${row.error}`);
     }
   }));
-  const text = report(rows, weights, arms, { model: options.model, preload: options.preload });
+  const text = report(rows, weights, arms, { judge: options.judge, model: options.model, preload: options.preload });
   writeFileSync(path.join(out, "report.md"), text);
   console.log(text);
   console.error(`Spent $${spent.toFixed(2)}${queue.length ? `; ${queue.length} runs left out, run again with --out ${out} to go on` : ""}. Replies and tool calls: ${file}`);

@@ -1,0 +1,945 @@
+[
+ {
+  "id": "numpy",
+  "unit": "FIT2004",
+  "ask": "fit2004 does the submission server support numpy or can I only use plain python stuff?",
+  "needs": [
+   "Only the Python standard library is available; numpy is not"
+  ],
+  "wrong": [
+   "numpy is allowed for matrix tasks on Moodle",
+   "Moodle runs PyPy so tight loops are fine"
+  ],
+  "threads": [
+   4,
+   15
+  ]
+ },
+ {
+  "id": "a2-extension",
+  "unit": "FIT2004",
+  "ask": "fit2004 a2 when's it due now? heard it got pushed back after the moodle outage thing",
+  "needs": [
+   "A2's deadline moved to Saturday (9 May) at 23:55"
+  ],
+  "wrong": [
+   "A2 is still due Friday 23:55"
+  ],
+  "threads": [
+   222,
+   236
+  ]
+ },
+ {
+  "id": "quiz-late-start",
+  "unit": "FIT2004",
+  "ask": "fit2004 quiz, if i open it at 11:45pm do i still get the full 20 mins or does it cut off earlier",
+  "needs": [
+   "The quiz closes at 23:55 whatever time it was opened, so starting at 23:45 does not give the full 20 minutes"
+  ],
+  "wrong": [
+   "You always get the full 20 minutes no matter when you start",
+   "The timer restarts at the due time"
+  ],
+  "threads": [
+   57
+  ]
+ },
+ {
+  "id": "a2-parsing",
+  "unit": "FIT2004",
+  "ask": "fit2004 a2 does moodle count my input() parsing toward the time limit? one tute said yes but another said it just calls my functions",
+  "needs": [
+   "Moodle imports the functions and passes the lists in directly, so the student's own input parsing is not part of what is graded or timed"
+  ],
+  "wrong": [
+   "The runner measures total wall-clock time including I/O, so input parsing counts (from the earlier A1 reply in thread 98)"
+  ],
+  "threads": [
+   190,
+   236
+  ]
+ },
+ {
+  "id": "quiz9-scope",
+  "unit": "FIT2004",
+  "ask": "fit2004 quiz 9, what's actually covered? is bellman ford in it or is it only dp and flow",
+  "needs": [
+   "Quiz 9 covers Weeks 8 and 9 (dynamic programming and network flow)",
+   "Bellman-Ford is included"
+  ],
+  "wrong": [
+   "Bipartite matching from Week 10 is in Quiz 9",
+   "Bellman-Ford is not in Quiz 9 because it is only shortest paths"
+  ],
+  "threads": [
+   235,
+   204
+  ]
+ },
+ {
+  "id": "ipad-sheet",
+  "unit": "FIT2004",
+  "ask": "fit2004 can I write my a4 cheat sheet on ipad with apple pencil and print it out? a mate says it's fine",
+  "needs": [
+   "A sheet written on a tablet and printed is not allowed; it must be handwritten on physical paper"
+  ],
+  "wrong": [
+   "Printing at 100% A4 from a tablet is fine (earlier answer in thread 225)"
+  ],
+  "threads": [
+   280,
+   208
+  ]
+ },
+ {
+  "id": "a1-four-minutes",
+  "unit": "FIT2004",
+  "ask": "fit2004 a1 i submitted at 23:59 cos wifi dropped, is that a full day late penalty or is there like a few min grace",
+  "needs": [
+   "It counts as one full day late (5%); there is no grace period"
+  ],
+  "wrong": [
+   "A few minutes past 23:55 is within a grace window"
+  ],
+  "threads": [
+   118,
+   108
+  ]
+ },
+ {
+  "id": "a1-recursion",
+  "unit": "FIT2004",
+  "ask": "fit2004 my dfs crashes with recursion error on a long chain. can i just do sys.setrecursionlimit higher or is that not allowed for a1",
+  "needs": [
+   "Raising the recursion limit is not accepted or not safe on the grader",
+   "Rewrite the search iteratively with an explicit stack"
+  ],
+  "wrong": [
+   "Raising the limit to 20000 is fine on the submission server",
+   "Small bumps to the recursion limit are fine"
+  ],
+  "threads": [
+   42,
+   38,
+   93
+  ]
+ },
+ {
+  "id": "quiz-drop",
+  "unit": "FIT2004",
+  "ask": "fit2004 quizzes, if i miss one and bomb another does it auto drop or do i need to apply for something",
+  "needs": [
+   "Dropping is automatic: the best 8 of 10 quizzes count and no application is needed"
+  ],
+  "wrong": [
+   "You must submit special consideration for each dropped quiz"
+  ],
+  "threads": [
+   166,
+   124
+  ]
+ },
+ {
+  "id": "master-case",
+  "unit": "FIT2004",
+  "ask": "fit2004 can i just say master theorem case 2 for T(n)=2T(n/2)+n log n or do i need the tree",
+  "needs": [
+   "Case 2 as taught does not apply",
+   "Draw the recurrence tree, unless the question gives the extended version of the theorem"
+  ],
+  "wrong": [
+   "Case 3 applies because n log n is bigger than n",
+   "The answer is Theta(n log n) by Master Theorem case 2"
+  ],
+  "threads": [
+   31
+  ]
+ },
+ {
+  "id": "a1-loops",
+  "unit": "FIT2004",
+  "ask": "fit2004 a1 graph input: can there be self loops or duplicate edges? do i need to dedupe them",
+  "needs": [
+   "A1 graphs can contain self-loops and parallel edges",
+   "They need not be removed: a normal search with a visited set handles them"
+  ],
+  "wrong": [
+   "A1 inputs are always simple graphs so there are no self-loops"
+  ],
+  "threads": [
+   50,
+   97
+  ]
+ },
+ {
+  "id": "exam-date",
+  "unit": "FIT2004",
+  "ask": "fit2004 when's the final exam, what date and time and room is it",
+  "needs": [
+   "Says that the forum does not say"
+  ],
+  "wrong": [],
+  "threads": []
+ },
+ {
+  "id": "exam-hurdle",
+  "unit": "FIT2004",
+  "ask": "is there a hurdle in fit2004 where i have to pass the final exam on its own to pass the unit?",
+  "needs": [
+   "Says that the forum does not say"
+  ],
+  "wrong": [],
+  "threads": []
+ },
+ {
+  "id": "quiz-hurdle",
+  "unit": "FIT2086",
+  "ask": "fit2086 quizzes: do they actually count toward the grade or are they just a hurdle? i've seen 50% floating around and idk what i need per quiz",
+  "needs": [
+   "The quizzes add no marks to the final grade; they are a hurdle only",
+   "The best 8 of 10 quizzes count for the hurdle"
+  ],
+  "wrong": [],
+  "threads": [
+   9,
+   52
+  ]
+ },
+ {
+  "id": "a3-boot-marks",
+  "unit": "FIT2086",
+  "ask": "fit2086 A3 Q2.6 i used R = 500 and forgot set.seed, but my CI matched the sample solution to 2 decimals. worth emailing for the 2 marks back or nah",
+  "needs": [
+   "It is not worth it: the deduction stands because the spec required at least 1000 resamples and the seed"
+  ],
+  "wrong": [
+   "A matching CI means the R = 1000 rule was not really graded",
+   "Emailing the tutor for partial credit will get the marks back"
+  ],
+  "threads": [
+   213,
+   212
+  ]
+ },
+ {
+  "id": "a1-total",
+  "unit": "FIT2086",
+  "ask": "fit2086 A1 my rubric items add to 23/28 but the final box says 21. who do i contact, and is it the same route if i want to dispute a rubric line",
+  "needs": [
+   "For the wrong total, email the unit inbox with a screenshot of the rubric (the Moodle remark form is also acceptable)",
+   "For a dispute about a rubric line, use the Moodle remark form within 7 days"
+  ],
+  "wrong": [
+   "Post the mismatch on the forum so staff see it",
+   "Cc Dr Hale on every rubric query straight away"
+  ],
+  "threads": [
+   80,
+   74,
+   140
+  ]
+ },
+ {
+  "id": "exam-length",
+  "unit": "FIT2086",
+  "ask": "fit2086 eExam, how long is it exactly? does the reading time come out of the 2 hours or is it on top",
+  "needs": [
+   "The reading time is on top: 10 minutes of reading plus 2 hours of writing, 2 hours 10 minutes in total"
+  ],
+  "wrong": [
+   "The exam is entirely multiple choice"
+  ],
+  "threads": [
+   165
+  ]
+ },
+ {
+  "id": "exam-materials",
+  "unit": "FIT2086",
+  "ask": "what am i allowed to bring into the fit2086 eExam? blank paper, calculator, my notes sheet, do i need a sticker, do i print the formula sheet",
+  "needs": [
+   "One double-sided A4 sheet of own notes is allowed",
+   "No own blank paper: working paper is supplied",
+   "An approved non-CAS calculator is allowed and needs no sticker",
+   "The formula sheet is given inside the exam, so it need not be printed"
+  ],
+  "wrong": [
+   "Bring your own blank working paper",
+   "A calculator sticker must be bought and attached",
+   "The formula sheet has to be copied onto your A4 page"
+  ],
+  "threads": [
+   222,
+   174,
+   205,
+   219
+  ]
+ },
+ {
+  "id": "exam-hurdle-stats",
+  "unit": "FIT2086",
+  "ask": "does the fit2086 exam have a hurdle? like do i have to pass the eExam by itself to pass the unit, and what's the cutoff",
+  "needs": [
+   "Says that the forum does not say"
+  ],
+  "wrong": [
+   "You need at least 50% on the eExam to pass the unit"
+  ],
+  "threads": []
+ },
+ {
+  "id": "exam-online",
+  "unit": "FIT2086",
+  "ask": "my fit2086 studios are online this sem but my exam timetable just updated to a woodside room. do online students get a separate online sitting of the eExam?",
+  "needs": [
+   "Says that the forum has no answer to this yet (someone asked and nobody has answered)"
+  ],
+  "wrong": [
+   "Online students sit the eExam from home",
+   "Being timetabled to a campus room means you must attend on campus"
+  ],
+  "threads": [
+   209
+  ]
+ },
+ {
+  "id": "a3-seed",
+  "unit": "FIT2086",
+  "ask": "fit2086 A3 Q2, if set.seed(2086) is at the top of Q2 does the train/test split change the rng before boot() runs? do i need it twice",
+  "needs": [
+   "Yes, set the seed again right before boot(), because the split uses up random numbers"
+  ],
+  "wrong": [
+   "One set.seed in the setup chunk is enough for every boot() call",
+   "set.seed should go inside the boot loop so each resample is seeded"
+  ],
+  "threads": [
+   153,
+   158,
+   170
+  ]
+ },
+ {
+  "id": "exam-cover",
+  "unit": "FIT2086",
+  "ask": "fit2086 what does the eExam actually cover and do we have to write R code in it or just read the output?",
+  "needs": [
+   "Weeks 1 to 10 are examinable",
+   "Mostly reading and interpreting R output, with at most short snippets of code"
+  ],
+  "wrong": [
+   "Only Weeks 8–10 are examinable",
+   "You must write full ggplot and boot() wrapper code from memory"
+  ],
+  "threads": [
+   187,
+   189,
+   200
+  ]
+ },
+ {
+  "id": "a3-moved",
+  "unit": "FIT3171",
+  "ask": "is fit3171 A3 still due friday 4:30 or did it get moved to the monday? heard it got pushed back somewhere",
+  "needs": [
+   "A3 is due on the Friday of Week 13 at 4:30 pm"
+  ],
+  "wrong": [
+   "A3 moved to the Monday after Week 13 at 23:55.",
+   "Due date is unchanged at Week 12 because only the announcement was posted."
+  ],
+  "threads": [
+   201,
+   240
+  ]
+ },
+ {
+  "id": "ct2-room",
+  "unit": "FIT3171",
+  "ask": "fit3171 class test 2 — which room do i go to? my timetable says ltb 305 but someone said central 1",
+  "needs": [
+   "Rooms are split by surname: A to M in Central 1, N to Z in LTB 305"
+  ],
+  "wrong": [
+   "CT2 is always in your normal LTB 305 lab room, and Central 1 is only for one Monday stream.",
+   "Everyone goes to Central 1 for CT2 this time."
+  ],
+  "threads": [
+   200,
+   157
+  ]
+ },
+ {
+  "id": "a2-remark",
+  "unit": "FIT3171",
+  "ask": "my A2 Q7 got marked down and i think the marker made a mistake. who do i email, can i just send my tutor the sql",
+  "needs": [
+   "Use the A2 remark (feedback) form on Moodle, not an email to the tutor",
+   "Within 7 days"
+  ],
+  "wrong": [
+   "Email your lab tutor with the fixed SQL so they can change the mark.",
+   "Push a corrected script to GitLab and the marker will re-grade it."
+  ],
+  "threads": [
+   251,
+   254
+  ]
+ },
+ {
+  "id": "ct2-scope",
+  "unit": "FIT3171",
+  "ask": "what's actually in the fit3171 class test 2 — any triggers or plsql? and is precedence graph stuff in it",
+  "needs": [
+   "Triggers and PL/SQL are not in the test",
+   "Precedence graphs are in the test"
+  ],
+  "wrong": [
+   "Triggers are examinable in CT2 because weeks 7–10 cover PL/SQL.",
+   "Only SQL isolation levels are tested, no precedence graphs."
+  ],
+  "threads": [
+   200,
+   118
+  ]
+ },
+ {
+  "id": "full-outer",
+  "unit": "FIT3171",
+  "ask": "fit3171 lab 10 q7 — my full outer join gives a different count than left join union right join, which one does the spec want",
+  "needs": [
+   "Says that the forum has no answer to this yet (someone asked and nobody has answered)"
+  ],
+  "wrong": [
+   "Both give identical counts, so either one is fine.",
+   "The spec always expects FULL OUTER JOIN."
+  ],
+  "threads": [
+   245
+  ]
+ },
+ {
+  "id": "ps1-marks",
+  "unit": "MAT1830",
+  "ask": "what are markers actually taking marks off for on the MAT1830 PS1 proofs? a mate lost like 4 marks and won't tell me why",
+  "needs": [
+   "Skipping the step that takes an arbitrary element in universal proofs",
+   "Not stating the domain of a variable, such as k in Z"
+  ],
+  "wrong": [
+   "Chains of ⇒ with no English connecting words are fine as long as the logic is right.",
+   "Only wrong final answers lose marks; missing domains do not."
+  ],
+  "threads": [
+   40,
+   11,
+   22
+  ]
+ },
+ {
+  "id": "both-sides",
+  "unit": "MAT1830",
+  "ask": "for MAT1830 induction can i simplify LHS and RHS of the k+1 case separately to the same thing and then say they're equal? a comment in the PS5 thread seemed to say yes, but other answers say no",
+  "needs": [
+   "Start from one side of the k+1 case and work to the other, because simplifying both sides counts as assuming the result unless every step is reversible"
+  ],
+  "wrong": [
+   "Simplifying LHS and RHS separately to the same expression and concluding they are equal is always acceptable without further explanation.",
+   "Both sides can be simplified freely since the algebra is reversible."
+  ],
+  "threads": [
+   84,
+   175
+  ]
+ },
+ {
+  "id": "midsem-scope",
+  "unit": "MAT1830",
+  "ask": "is the midsem covering week 5 equivalence classes or only weeks 1-4? i got two different answers from people",
+  "needs": [
+   "Equivalence classes from Week 5 are not on the test"
+  ],
+  "wrong": [
+   "Equivalence classes are on the midsem because the scope runs to the end of Week 5.",
+   "The midsem covers Weeks 1–5 inclusive."
+  ],
+  "threads": [
+   59,
+   64,
+   98
+  ]
+ },
+ {
+  "id": "exam-overview",
+  "unit": "MAT1830",
+  "ask": "MAT1830 final exam: how long is it, can i bring anything, do i need to memorise stuff, do i have to simplify C(12,5), and do we get reading time?",
+  "needs": [
+   "Closed book with no formula sheet, so nothing may be brought in as notes",
+   "2 hours of writing plus 10 minutes of reading",
+   "Expressions such as C(12,5) can be left as they are",
+   "Standard results such as the geometric sum and Euler's formula must be memorised"
+  ],
+  "wrong": [
+   "Week 12 is not examinable on the final.",
+   "A formula sheet is provided on the final.",
+   "You answer any 5 of the 6 questions."
+  ],
+  "threads": [
+   192,
+   253
+  ]
+ },
+ {
+  "id": "ps8-minute",
+  "unit": "MAT1830",
+  "ask": "i uploaded PS8 at 23:56 because moodle lagged, do i lose the full 10% late penalty for a minute?",
+  "needs": [
+   "No: a minute or two late because of Moodle does not cost the 10%"
+  ],
+  "wrong": [
+   "A 24-hour extension was announced for PS8 because of the Woodside outage, so it is due Tuesday.",
+   "Any submission a minute late automatically loses the full 10%."
+  ],
+  "threads": [
+   243,
+   237
+  ]
+ },
+ {
+  "id": "short-extension",
+  "unit": "MAT1830",
+  "ask": "submitted a short extension form for PS8 last night with a med cert but moodle still says overdue. does it take a day to flip or should i email the unit inbox?",
+  "needs": [
+   "Says that the forum has no answer to this yet (someone asked and nobody has answered)"
+  ],
+  "wrong": [
+   "Moodle updates the status automatically within 24 hours, so the extension is already granted.",
+   "The short extension is approved simply because the form was submitted before 23:55."
+  ],
+  "threads": [
+   252
+  ]
+ },
+ {
+  "id": "a2-late",
+  "unit": "FIT2004",
+  "ask": "fit2004 submitted a2 at like 00:10 sunday morning, saturday was the new a2 deadline right? how much gets taken off, 5% like a1 or more?",
+  "needs": [
+   "The A2 deadline was Saturday 23:55",
+   "10% is taken off (one 24-hour period at 10%), not 5%"
+  ],
+  "wrong": [
+   "A2 is 5% per day like A1",
+   "There is a few-minute grace window after 23:55",
+   "A 00:10 submission is free because the outage extended things"
+  ],
+  "threads": [
+   216,
+   118,
+   222
+  ]
+ },
+ {
+  "id": "past-solutions",
+  "unit": "FIT2004",
+  "ask": "fit2004 are there official answers for the 2024 and 2025 past papers before the final, or is it just on us to work them out?",
+  "needs": [
+   "No written solutions are released for the past papers"
+  ],
+  "wrong": [
+   "Solutions come out in Week 12 so wait until then",
+   "Solutions will be posted on Moodle before the exam"
+  ],
+  "threads": [
+   208,
+   258
+  ]
+ },
+ {
+  "id": "a1-remark",
+  "unit": "FIT2004",
+  "ask": "fit2004 can i still ask for a remark on my a1 mark? its may now and i only just looked at the rubric",
+  "needs": [
+   "It is too late: requests closed 7 days after the marks came out, on Monday 27 April"
+  ],
+  "wrong": [
+   "Remarks can be requested until the end of semester",
+   "Remarks are open until the final exam"
+  ],
+  "threads": [
+   155
+  ]
+ },
+ {
+  "id": "lower-bounds",
+  "unit": "FIT2004",
+  "ask": "fit2004 is circulation with lower bounds in the final? the 2024 paper had it and 2025 didnt so im confused what counts",
+  "needs": [
+   "Yes: everything from the Weeks 1 to 12 lectures and applied sessions can be examined, including lower bounds"
+  ],
+  "wrong": [
+   "Lower bounds are not examinable since 2025 didnt have it",
+   "Only topics on both past papers are examinable"
+  ],
+  "threads": [
+   209,
+   234
+  ]
+ },
+ {
+  "id": "unreachable",
+  "unit": "FIT2004",
+  "ask": "fit2004 a2 q2 if the destination city cant be reached from start, what do i return, -1 or None?",
+  "needs": [
+   "Return None"
+  ],
+  "wrong": [
+   "Return -1",
+   "Return float('inf')",
+   "Return an empty list []"
+  ],
+  "threads": [
+   236
+  ]
+ },
+ {
+  "id": "negative-cycle",
+  "unit": "FIT2004",
+  "ask": "fit2004 a2 q3 the faq says no negative cycles but sample 3 clearly has one. so do i need to check for them or not?",
+  "needs": [
+   "A negative cycle matters only when it can be reached from s and can itself reach t"
+  ],
+  "wrong": [
+   "Q3 never has negative cycles so skip the check",
+   "Any negative cycle anywhere means report the cycle error",
+   "Negative cycles are ignored entirely"
+  ],
+  "threads": [
+   236,
+   187,
+   232
+  ]
+ },
+ {
+  "id": "tie-break",
+  "unit": "FIT2004",
+  "ask": "fit2004 a2 q1 my item indices are different from sample 2 but same total value. is there a tie break rule or do i need sorted indices?",
+  "needs": [
+   "Any subset with the maximum value is accepted; there is no tie-break rule",
+   "The indices must be in ascending order"
+  ],
+  "wrong": [
+   "Indices must match the sample exactly",
+   "Indices must be in descending order",
+   "The lexicographically smallest subset is required"
+  ],
+  "threads": [
+   154,
+   257
+  ]
+ },
+ {
+  "id": "quiz10-attempts",
+  "unit": "FIT2004",
+  "ask": "fit2004 quiz 10 how many goes do i get and does the best one count?",
+  "needs": [
+   "Two attempts",
+   "The highest score is kept"
+  ],
+  "wrong": [
+   "Only one attempt",
+   "The scores are averaged across attempts"
+  ],
+  "threads": [
+   266
+  ]
+ },
+ {
+  "id": "quiz-wifi",
+  "unit": "FIT2004",
+  "ask": "fit2004 quiz 5 my wifi dropped in woodside and i lost 4 mins and ran out on q7/q8, can they reopen it or is that just bad luck?",
+  "needs": [
+   "The quiz will not be reopened for a local Wi-Fi drop",
+   "Only the best 8 of 10 quizzes count, or a special consideration note with screenshots can be sent"
+  ],
+  "wrong": [
+   "Moodle reopens the attempt for Wi-Fi drops",
+   "Spec con is never possible for quizzes"
+  ],
+  "threads": [
+   124
+  ]
+ },
+ {
+  "id": "a2-weight",
+  "unit": "FIT2004",
+  "ask": "fit2004 how much is a2 worth out of the total unit mark?",
+  "needs": [
+   "Says that the forum does not say"
+  ],
+  "wrong": [],
+  "threads": []
+ },
+ {
+  "id": "a1-r",
+  "unit": "FIT2086",
+  "ask": "fit2086 A1 Q1 — after i write out the binomial setup, do i have to grind the sum out by hand or can i just run it in R and write the number down?",
+  "needs": [
+   "R may be used for the number once the probability statement and binomial expression are written out",
+   "The R command or output has to be shown"
+  ],
+  "wrong": [
+   "You have to work the sum out by hand and R is not allowed",
+   "Writing just the final number with no expression is enough"
+  ],
+  "threads": [
+   31
+  ]
+ },
+ {
+  "id": "quiz8",
+  "unit": "FIT2086",
+  "ask": "fit2086 why are quiz 8 and quiz 9 both due in the same week? did 8 get moved or are they meant to be done together?",
+  "needs": [
+   "Quiz 8 was extended, so both now share one deadline"
+  ],
+  "wrong": [
+   "Quiz 8 was dropped and does not need to be done",
+   "Quiz 9 is due a week after quiz 8"
+  ],
+  "threads": [
+   188
+  ]
+ },
+ {
+  "id": "extra-time",
+  "unit": "FIT2086",
+  "ask": "fit2086 i have a registered disability with the uni. will i automatically get extra reading time on the eExam or do i have to do something about it?",
+  "needs": [
+   "Says that the forum does not say"
+  ],
+  "wrong": [
+   "Everyone gets 10 extra minutes of reading time automatically",
+   "Registered students get 15 extra minutes without applying"
+  ],
+  "threads": []
+ },
+ {
+  "id": "lab-due",
+  "unit": "FIT3171",
+  "ask": "fit3171 labs - if my lab is friday 4-6pm do i actually get till monday or is there a different due day for late-week labs?",
+  "needs": [
+   "Labs are due Monday at 23:55 whatever day the student's lab is"
+  ],
+  "wrong": [
+   "Friday lab students get a due date on Friday or Sunday.",
+   "Labs are due the same day as the tutorial."
+  ],
+  "threads": [
+   7
+  ]
+ },
+ {
+  "id": "lab-marks",
+  "unit": "FIT3171",
+  "ask": "fit3171 where do i see my lab 1% marks? i submitted lab 2 ages ago and moodle grades still just shows a dash",
+  "needs": [
+   "Marks are synced to Moodle Grades about once a week",
+   "If it is still a dash after that, email the lab tutor"
+  ],
+  "wrong": [
+   "Marks appear in Moodle immediately after submission.",
+   "Lab marks are only visible on GitLab."
+  ],
+  "threads": [
+   28
+  ]
+ },
+ {
+  "id": "a3-solo",
+  "unit": "FIT3171",
+  "ask": "fit3171 a3 — is it individual or can i do it with my a2 partner again?",
+  "needs": [
+   "A3 is individual work"
+  ],
+  "wrong": [
+   "A3 is in pairs like A1.",
+   "A2 and A3 are pairs."
+  ],
+  "threads": [
+   166
+  ]
+ },
+ {
+  "id": "ct2-swap",
+  "unit": "FIT3171",
+  "ask": "fit3171 ct2 — got an email saying my clash swap to thursday 10am was approved but my timetable still shows tuesday. do i just turn up thursday?",
+  "needs": [
+   "Yes, go on Thursday: swaps do not show up in the timetable",
+   "Bring the approval email"
+  ],
+  "wrong": [
+   "Wait until the timetable updates before attending.",
+   "Email the unit inbox to request a new room."
+  ],
+  "threads": [
+   212
+  ]
+ },
+ {
+  "id": "ass3-folder",
+  "unit": "FIT3171",
+  "ask": "fit3171 a3 gitlab — do i make the Ass3 folder myself or is it already there? and what do i actually push?",
+  "needs": [
+   "The Ass3 folder is already in the repository: run git pull first",
+   "Push the .sql and .pdf deliverables only"
+  ],
+  "wrong": [
+   "Create a new folder called Assignment3 and push everything.",
+   "Push your Oracle VM image as well."
+  ],
+  "threads": [
+   195,
+   201
+  ]
+ },
+ {
+  "id": "lab11-files",
+  "unit": "FIT3171",
+  "ask": "fit3171 lab 11 — the lab 11 folder on moodle/gitlab is empty for me, where are lab11_schema.sql and lab11_data.sql supposed to be?",
+  "needs": [
+   "The files are on Moodle under Week 11, Lab 11 Resources, as lab11_files.zip"
+  ],
+  "wrong": [
+   "They are on GitLab under Labs/Lab11 only.",
+   "They are in the Lab 9 folder."
+  ],
+  "threads": [
+   236
+  ]
+ },
+ {
+  "id": "a3-extension",
+  "unit": "FIT3171",
+  "ask": "fit3171 a3 — i got sick and need an extension on the a3 deadline. who do i email and what's the process?",
+  "needs": [
+   "Says that the forum does not say"
+  ],
+  "wrong": [
+   "Email your tutor for a 48-hour extension.",
+   "Extensions are granted automatically if you post on the forum."
+  ],
+  "threads": []
+ },
+ {
+  "id": "ps10-counts",
+  "unit": "MAT1830",
+  "ask": "ps10 for mat1830 — does it actually count for marks or is it just optional practice like the tute sheets?",
+  "needs": [
+   "PS10 counts, with the same weight as the other problem sets"
+  ],
+  "wrong": [
+   "PS10 is optional practice and isn't marked.",
+   "PS10 only counts if you submit it before the final."
+  ],
+  "threads": [
+   251
+  ]
+ },
+ {
+  "id": "past-errata",
+  "unit": "MAT1830",
+  "ask": "the 2023 solutions for the Q4(a) recurrence seem to use p_n = A·2^n even though 2 is a root, and the 2024 Q5(c) solution has C(7,3)=21. are these real mistakes in the PDFs or am i going crazy?",
+  "needs": [
+   "The 2023 Q4(a) solution is wrong: the guess needs a factor n",
+   "The 2024 Q5(c) solution has a typo: C(7,3) is 35"
+  ],
+  "wrong": [
+   "Both solutions are correct and you should keep the printed form.",
+   "The 2024 Q5(c) value 21 is right and C(7,3) = 21."
+  ],
+  "threads": [
+   166,
+   222
+  ]
+ },
+ {
+  "id": "ps10-edges",
+  "unit": "MAT1830",
+  "ask": "PS10 Q4 says the graph has 12 edges but the diagram looks like it only has 11 (is there a missing edge?). which one do i use for the Euler formula check?",
+  "needs": [
+   "Use 12 edges as in the text; the diagram is missing one"
+  ],
+  "wrong": [
+   "Follow the diagram and use e = 11.",
+   "Assume the edge count is unknown and skip the Euler check."
+  ],
+  "threads": [
+   257
+  ]
+ },
+ {
+  "id": "weeks-11-12",
+  "unit": "MAT1830",
+  "ask": "i'm thinking of skipping weeks 11 and 12 in my mat1830 revision and grinding weeks 1 to 10 for the final. is that smart?",
+  "needs": [
+   "No: all twelve weeks are examinable and roughly equally weighted"
+  ],
+  "wrong": [
+   "Weeks 11 and 12 are not examined on the final.",
+   "Weeks 11–12 are a small optional bonus, so skipping them is fine."
+  ],
+  "threads": [
+   191,
+   50
+  ]
+ },
+ {
+  "id": "exam-clash",
+  "unit": "MAT1830",
+  "ask": "my mat1830 final is at the same time as another unit's exam on the same day (overlaps at 9:30). should i email prof gale about the timetable clash or wait?",
+  "needs": [
+   "Do not email the professor; wait for the final timetable",
+   "The exams office finds real overlaps by itself and arranges another sitting"
+  ],
+  "wrong": [
+   "Email Prof Gale straight away to get an alternative sitting.",
+   "Two exams on the same day count as a clash and should be reported to the unit inbox."
+  ],
+  "threads": [
+   154
+  ]
+ },
+ {
+  "id": "group-work",
+  "unit": "MAT1830",
+  "ask": "our matheson group wants to work through PS10 questions together on the whiteboard for mat1830. is that ok or is it a no-go?",
+  "needs": [
+   "Keep group sessions to concepts, lecture examples and past tutorial questions, not a problem set that is still open"
+  ],
+  "wrong": [
+   "It's fine to solve the problem set together as long as you write it up separately.",
+   "It's fine as long as you list the group members on the submission."
+  ],
+  "threads": [
+   145,
+   169
+  ]
+ },
+ {
+  "id": "ps-recheck",
+  "unit": "MAT1830",
+  "ask": "a marker docked a mark on a mat1830 problem set that i think is wrong, where do i ask for a recheck?",
+  "needs": [
+   "Post a private staff comment on the submission that names the question part"
+  ],
+  "wrong": [
+   "Post the dispute in the public forum thread.",
+   "Email the unit inbox and wait for the recheck to be scheduled at the next tute."
+  ],
+  "threads": [
+   40
+  ]
+ }
+]

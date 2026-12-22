@@ -3,65 +3,87 @@ import { describe, expect, it } from "vitest";
 import { EdClient } from "../src/ed/client.js";
 import { listThreads } from "../src/ed/operations.js";
 import { ED_API, fakeEdFetch } from "./fake-ed.ts";
-import { difference, interval, type Row } from "./report.ts";
-import { closingLine, SCENARIOS } from "./scenarios.ts";
-import { ALGO, DELETED_NUMBER, thread, world } from "./world.ts";
-
-const client = () => new EdClient({ apiBaseUrl: ED_API, fetch: fakeEdFetch, maxRetries: 0, token: "eval" });
+import { judgePrompt, names, QUESTIONS, right, sources, type Verdict } from "./grade.ts";
+import { difference, type Row, spread } from "./report.ts";
+import { allReplies, courses, isStaff, people, threads } from "./world.ts";
 
 describe("eval questions", () => {
-  it.each(SCENARIOS)("$id accepts the truth and rejects an empty or another question's answer", (scenario) => {
-    expect(scenario.check(scenario.truth)).toBe(true);
-    expect(scenario.check("")).toBe(false);
-    expect(scenario.check("I could not find this.")).toBe(false);
-    const others = SCENARIOS.filter((other) => other.id !== scenario.id && other.truth !== scenario.truth);
-    expect(others.filter((other) => scenario.check(other.truth)).map((other) => other.id)).toEqual([]);
+  it("have their own ids, expected points and threads that exist", () => {
+    expect(new Set(QUESTIONS.map((question) => question.id)).size).toBe(QUESTIONS.length);
+    for (const question of QUESTIONS) {
+      expect(question.needs.length, question.id).toBeGreaterThan(0);
+      expect(sources(question).length, question.id).toBe(question.threads.length);
+    }
   });
 
-  it("rejects the wrong answers students gave in the forum", () => {
-    const check = (id: string, answer: string) => SCENARIOS.find((scenario) => scenario.id === id)!.check(answer);
-    expect(check("rules", "8; PDF; 3.11; 5%")).toBe(false);
-    expect(check("rules", "6; PDF; 3.11; 10%")).toBe(false);
-    expect(check("due-moved", "1 May")).toBe(false);
-    expect(check("due-moved", "Tuesday 5 May, 11:55 pm")).toBe(true);
-    expect(check("which-unit", "134")).toBe(false);
-    expect(check("endorsed", "1021")).toBe(false);
-    expect(check("no-staff-yet", `${SCENARIOS.find((scenario) => scenario.id === "no-staff-yet")!.truth}, #1`)).toBe(false);
-  });
-
-  it("reads the last closing line, with or without Markdown", () => {
-    expect(closingLine("ANSWER: 1\nmore\n**ANSWER:** `TUTOR_BOOKING`")).toBe("TUTOR_BOOKING");
-    expect(closingLine("**ANSWER: 5 May**")).toBe("5 May");
-    expect(closingLine("It is 5 May.")).toBeNull();
+  it("never tell the assistant how to answer or where to look", () => {
+    for (const { ask, id } of QUESTIONS) expect(ask, id).not.toMatch(/answer:|#\d/i);
   });
 });
 
-describe("eval world", () => {
-  it("serves the real client", async () => {
-    const heapq = await client().fetchThread(thread("heapq").id);
-    expect(heapq.answers.map((answer) => answer.author?.courseRole)).toEqual(["student", "tutor"]);
-    expect((await listThreads(client(), { courseId: "FIT2004", limit: 5, query: "heapq", sort: "new" })).map((entry) => entry.number)).toEqual([thread("heapq").number]);
-    await expect(client().fetchCourseThread(ALGO, DELETED_NUMBER)).rejects.toThrow();
-    await expect(client().fetchLesson(world.lessons[0]!.id)).resolves.toMatchObject({ title: "Week 1: Getting started" });
+describe("eval forum", () => {
+  const client = () => new EdClient({ apiBaseUrl: ED_API, fetch: fakeEdFetch, maxRetries: 0, token: "eval" });
+
+  it("names everyone, and shows no slot of the raw data", () => {
+    expect(threads.length).toBe(1023);
+    for (const thread of threads) {
+      for (const post of [thread, ...allReplies(thread)]) {
+        expect(people.has(post.author)).toBe(true);
+        expect(post.body).not.toMatch(/\bstudent[2-9]\b/);
+      }
+    }
   });
 
-  it("keeps the long forum's question out of reach of one scan", () => {
-    const { at, courseId } = thread("replit");
-    expect(world.threads.filter((entry) => entry.courseId === courseId && entry.at > at).length).toBeGreaterThan(1000);
+  it("serves the real client, and hides who posted anonymously", async () => {
+    const thread = threads.find((entry) => entry.anonymous && entry.answers.some((answer) => isStaff(answer.author)))!;
+    const read = await client().fetchThread(thread.id);
+    expect(read).toMatchObject({ isAnonymous: true, title: thread.title });
+    expect(JSON.stringify(read)).not.toContain(people.get(thread.author)!.name);
+    expect(await listThreads(client(), { courseId: courses[0]!.code, limit: 5, query: "numpy", sort: "new" })).not.toHaveLength(0);
+    await expect(client().fetchCourseThread(courses[0]!.id, 9999)).rejects.toThrow();
+  });
+});
+
+describe("eval grading", () => {
+  const verdict = (change: Partial<Verdict>): Verdict => ({ direct: true, false: [], points: ["stated", "stated"], ...change });
+
+  it("is right only with every point and nothing false", () => {
+    expect(right(verdict({}))).toBe(true);
+    expect(right(verdict({ points: ["stated", "missing"] }))).toBe(false);
+    expect(right(verdict({ false: ["The quiz stays open."] }))).toBe(false);
+  });
+
+  it("finds the source thread in a reply by number, link or title", () => {
+    const question = QUESTIONS.find((entry) => entry.threads.length > 0)!;
+    const [thread] = sources(question);
+    expect(names(question, `See #${thread!.number}.`)).toBe(true);
+    expect(names(question, `See https://edstem.org/au/courses/1/discussion/${thread!.id}`)).toBe(true);
+    expect(names(question, `It is in "${thread!.title}".`)).toBe(true);
+    expect(names(question, `See #${thread!.number}0.`)).toBe(false);
+  });
+
+  it("shows the judge the threads a reply cites and never the version", () => {
+    const question = QUESTIONS.find((entry) => entry.unit === "FIT2004" && !entry.threads.includes(1))!;
+    const cited = threads.find((thread) => thread.courseId === courses[0]!.id && thread.number === 1)!;
+    expect(judgePrompt(question, "Read #1.")).toContain(cited.title);
+    expect(judgePrompt(question, "No idea.")).not.toContain(cited.title);
   });
 });
 
 describe("eval statistics", () => {
-  const row = (arm: string, id: string, pass: boolean): Row => ({ answer: null, arm, calls: [], cost: 0, family: "everyday", id, input: 0, ms: 0, output: 0, pass, reply: "", trial: 0 });
+  const row = (arm: string, id: string, good: boolean, trial = 0): Row =>
+    ({ arm, calls: [], cost: 0, id, input: 0, judge: 0, ms: 0, output: 0, reply: "", trial, verdict: { direct: true, false: [], points: [good ? "stated" : "missing"] } });
 
-  it("gives an interval that never claims certainty", () => {
-    expect(interval(10, 10)[0]).toBeLessThan(0.8);
-    expect(interval(0, 0)).toEqual([0, 1]);
+  it("takes questions as the sample, so repeating one question adds no certainty", () => {
+    const once = [row("a", "x", false), row("a", "y", true), row("b", "x", true), row("b", "y", true)];
+    const often = Array.from({ length: 10 }, (_, trial) => once.map((entry) => ({ ...entry, trial }))).flat();
+    expect(difference(often, "a", "b")).toEqual(difference(once, "a", "b"));
+    expect(difference(once, "a", "b")).toMatchObject({ better: 1, mean: 0.5, worse: 0 });
+    expect(difference(once, "a", "missing")).toBeNull();
   });
 
-  it("compares two versions question by question", () => {
-    const rows = [row("a", "x", false), row("a", "y", true), row("b", "x", true), row("b", "y", true), row("b", "only-b", false)];
-    expect(difference(rows, "a", "b")!.delta).toBe(0.5);
-    expect(difference(rows, "a", "missing")).toBeNull();
+  it("never claims certainty when no question differs", () => {
+    expect(spread(Array.from({ length: 60 }, () => 0))).toEqual({ margin: 0.05, mean: 0 });
+    expect(spread([1]).margin).toBe(1);
   });
 });
