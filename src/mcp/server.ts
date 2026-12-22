@@ -297,7 +297,7 @@ export function createEdMcpServer(runtime: EdMcpRuntime): McpServer {
   const defaultMaxTokens = runtime.defaultMaxTokens
     ? z.coerce.number().int().min(512).max(1_000_000).parse(runtime.defaultMaxTokens)
     : undefined;
-  const profile = profiles.parse(runtime.profile ?? "full");
+  const profile = profiles.parse(runtime.profile?.trim() || "full");
   const widgetsMode: boolean | "auto" = profile === "minimal" || profile === "research"
     ? false : runtime.widgets ?? true;
   const registerWidgetTools = widgetsMode !== false;

@@ -26,6 +26,7 @@ describe("stdio MCP adapter", () => {
     const getClient = vi.fn(() => new EdClient({ token: "test" }));
     const server = (profile: string) => createEdMcpServer({ canWrite: () => true, profile, getClient });
     expect(() => server("typo")).toThrow();
+    expect(() => server("")).not.toThrow();
     const sizes = new Map<string, number>();
     for (const profile of ["full", "minimal", "research", "student", "readonly", "full"]) {
       const client = await connectServer(server(profile));
