@@ -57,3 +57,8 @@ jobs:
         run: |
           npm run skill:generate
           git diff --exit-code SKILL.md
+      # Free: compares the size of the tool lists and asks no model. See evals/README.md.
+      - name: Size of the MCP tool list
+        run: |
+          git fetch --depth=1 origin main
+          npm run --silent eval -- --arm main=FETCH_HEAD --arm this=HEAD --weigh | tee -a "$GITHUB_STEP_SUMMARY"
