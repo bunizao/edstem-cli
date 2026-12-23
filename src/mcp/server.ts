@@ -283,9 +283,7 @@ export function createEdMcpServer(runtime: EdMcpRuntime): McpServer {
     const { config, isEmpty, isFileOp, mode, operation } = spec;
     const call = (input: Record<string, unknown>, extra: McpToolContext) => runTool(runtime, extra, mode, async (client) => {
       let nextOffset: number | undefined;
-      const result = operation.name === "search_threads"
-        ? await operation.run(client, input, (offset) => { nextOffset = offset; })
-        : await operation.run(client, input);
+      const result = await operation.run(client, input, (offset) => { nextOffset = offset; });
       if (typeof result === "string") return textResult(result);
       if (isFileOp) return fileLinksResult(result as LessonFile[]);
       const payload = compactMcpPayload(operation.name, input, result);
@@ -294,7 +292,7 @@ export function createEdMcpServer(runtime: EdMcpRuntime): McpServer {
       const response = jsonResult(payload);
       response.content.push({
         type: "text",
-        text: `Search incomplete: scan limit reached. Call search_threads with the same arguments and offset: ${nextOffset} to continue.`,
+        text: `Results incomplete: scan limit reached. Call ${operation.name} with the same arguments and offset: ${nextOffset} to continue.`,
       });
       return response;
     });
