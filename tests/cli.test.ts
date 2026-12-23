@@ -184,6 +184,46 @@ describe("CLI", () => {
     expect(dry.fetch).not.toHaveBeenCalled();
   });
 
+  it("fills an unfiltered limit of 250 across multiple pages", async () => {
+    const test = makeRuntime();
+    const threads = Array.from({ length: 300 }, (_, index) => ({ id: index + 1, number: index + 1 }));
+    test.fetch.mockImplementation(async (input) => {
+      const url = new URL(String(input));
+      const offset = Number(url.searchParams.get("offset"));
+      const limit = Math.min(Number(url.searchParams.get("limit")), 100);
+      return Response.json({ threads: threads.slice(offset, offset + limit) });
+    });
+
+    expect(await run(["node", "edstem", "threads", "100", "--limit", "250", "--json"], test.runtime)).toBe(0);
+    const result = JSON.parse(test.stdout.join("")) as Array<{ id: number }>;
+    expect(result.map(({ id }) => id)).toEqual(threads.slice(0, 250).map(({ id }) => id));
+    expect(test.fetch.mock.calls.map(([input]) => {
+      const { searchParams } = new URL(String(input));
+      return [searchParams.get("offset"), searchParams.get("limit")];
+    })).toEqual([["0", "100"], ["100", "100"], ["200", "50"]]);
+  });
+
+  it("skips threads repeated by a post made between unfiltered pages", async () => {
+    const test = makeRuntime();
+    const threads = Array.from({ length: 300 }, (_, index) => ({ id: index + 1, number: index + 1 }));
+    test.fetch.mockImplementation(async (input) => {
+      const url = new URL(String(input));
+      const offset = Number(url.searchParams.get("offset"));
+      const limit = Number(url.searchParams.get("limit"));
+      const page = threads.slice(offset, offset + limit);
+      if (offset === 0) threads.unshift({ id: 301, number: 301 });
+      return Response.json({ threads: page });
+    });
+
+    expect(await run(["node", "edstem", "threads", "100", "--limit", "250", "--json"], test.runtime)).toBe(0);
+    const result = JSON.parse(test.stdout.join("")) as Array<{ id: number }>;
+    expect(result.map(({ id }) => id)).toEqual(Array.from({ length: 250 }, (_, index) => index + 1));
+    expect(test.fetch.mock.calls.map(([input]) => {
+      const { searchParams } = new URL(String(input));
+      return [searchParams.get("offset"), searchParams.get("limit")];
+    })).toEqual([["0", "100"], ["100", "100"], ["200", "51"]]);
+  });
+
   it("pages past seen threads to fill an unread listing", async () => {
     const test = makeRuntime();
     test.fetch.mockImplementation(async (input) => {

@@ -48,11 +48,30 @@ export async function listThreads(client: EdClient, options: ThreadListOptions):
   assertNonNegative(offset, "--offset");
   const courseId = await resolveCourseId(client, options.courseId);
   if (!hasThreadFilters(options)) {
-    return client.fetchThreads(courseId, {
-      limit: Math.min(options.limit, 100),
-      offset,
-      sort: options.sort,
-    });
+    if (options.limit <= 100) {
+      return client.fetchThreads(courseId, { limit: options.limit, offset, sort: options.sort });
+    }
+
+    // A post made while paging shifts later rows, so a page can repeat earlier threads.
+    const seenIds = new Set<number>();
+    const threads: Thread[] = [];
+    let pageOffset = offset;
+    while (threads.length < options.limit) {
+      const page = await client.fetchThreads(courseId, {
+        fresh: true,
+        limit: Math.min(options.limit - threads.length, 100),
+        offset: pageOffset,
+        sort: options.sort,
+      });
+      if (page.length === 0) break;
+      pageOffset += page.length;
+      for (const thread of page) {
+        if (seenIds.has(thread.id)) continue;
+        seenIds.add(thread.id);
+        threads.push(thread);
+      }
+    }
+    return threads.slice(0, options.limit);
   }
 
   const requestSize = 100;
