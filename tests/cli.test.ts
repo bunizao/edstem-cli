@@ -224,6 +224,19 @@ describe("CLI", () => {
     })).toEqual([["0", "100"], ["100", "100"], ["200", "51"]]);
   });
 
+  it("stops an unfiltered listing when Ed keeps returning the same page", async () => {
+    const test = makeRuntime();
+    const threads = Array.from({ length: 100 }, (_, index) => ({ id: index + 1, number: index + 1 }));
+    test.fetch.mockImplementation(async (input) => {
+      if (test.fetch.mock.calls.length > 10) throw new Error("listing did not stop");
+      return Response.json({ threads: threads.slice(0, Number(new URL(String(input)).searchParams.get("limit"))) });
+    });
+
+    expect(await run(["node", "edstem", "threads", "100", "--limit", "250", "--json"], test.runtime)).toBe(0);
+    expect(JSON.parse(test.stdout.join(""))).toHaveLength(100);
+    expect(test.fetch).toHaveBeenCalledTimes(2);
+  });
+
   it("pages past seen threads to fill an unread listing", async () => {
     const test = makeRuntime();
     test.fetch.mockImplementation(async (input) => {

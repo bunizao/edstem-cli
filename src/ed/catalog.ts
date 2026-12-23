@@ -166,8 +166,9 @@ export const ED_OPERATIONS: readonly EdOperation[] = [
   operation("get_slide", "Get slide", "read", z.object({ slideId: SLIDE_ID }), async (client, { slideId }) =>
     projectSlide(await client.fetchSlide(slideId)), ["slideId"]),
 
-  operation("list_threads", "List threads", "read", z.object(THREAD_LIST_SHAPE), async (client, input) =>
-    (await listThreads(client, threadSince(input))).map(projectThreadSummary), ["courseId"]),
+  operation("list_threads", "List threads", "read", z.object(THREAD_LIST_SHAPE), async (client, input, onThreadScanLimit) =>
+    (await listThreads(client, { ...threadSince(input), onIncomplete: onThreadScanLimit }))
+      .map(projectThreadSummary), ["courseId"]),
 
   operation("search_threads", "Search threads", "read", z.object({
     ...THREAD_LIST_SHAPE,

@@ -114,6 +114,26 @@ describe("stdio MCP adapter", () => {
     expect(continued.content).toHaveLength(1);
   });
 
+  it("reports a filtered thread list that stopped at the scan limit", async () => {
+    const sample = (fixture("course_threads") as { threads: Array<Record<string, unknown>> }).threads[0]!;
+    const fetch = vi.fn<FetchLike>().mockImplementation(async (input) => {
+      const pageOffset = Number(new URL(String(input)).searchParams.get("offset"));
+      const threads = Array.from({ length: 100 }, (_, i) => ({ ...sample, id: 10000 + pageOffset + i }));
+      return new Response(JSON.stringify({ threads }), { status: 200 });
+    });
+    const client = await connect(new EdClient({ fetch, token: "test-token" }));
+    const result = await client.callTool({
+      arguments: { category: "No such category", courseId: 100 },
+      name: "list_threads",
+    });
+
+    expect(parseToolResult(result)).toEqual([]);
+    expect(result.content).toContainEqual({
+      type: "text",
+      text: expect.stringMatching(/incomplete.*list_threads.*offset: 1000/i),
+    });
+  });
+
   it("returns an ordinary empty array when search reaches the end", async () => {
     const fetch = vi.fn<FetchLike>().mockResolvedValue(
       new Response(JSON.stringify(fixture("course_threads")), { status: 200 }),
