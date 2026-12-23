@@ -17,6 +17,7 @@ import {
   parseSinceValue,
   readLessons,
   resolveCourseId,
+  type ThreadListOptions,
 } from "./operations.js";
 import {
   projectActivity,
@@ -63,10 +64,13 @@ const INCLUDE_HTML = z.boolean().optional().default(false).describe("Include Ed 
 export const LESSON_ID = z.number().int().positive().describe("Lesson ID (from list_lessons).");
 const SLIDE_ID = z.number().int().positive().describe("Slide ID (from get_lesson).");
 
+type OnThreadScanLimit = ThreadListOptions["onIncomplete"];
+
 /** What one Ed Operation looks like here: a Zod object input, so the MCP server can register it. */
 export type EdOperation = Operation<EdClient> & {
   readonly name: McpToolName;
   readonly input: z.ZodType<Record<string, unknown>>;
+  run(client: EdClient, input: Record<string, unknown>, onThreadScanLimit?: OnThreadScanLimit): Promise<unknown>;
 };
 
 type Kind = "read" | "progress" | "write";
@@ -78,7 +82,7 @@ function operation<S extends z.ZodType<Record<string, unknown>>>(
   title: string,
   kind: Kind,
   input: S,
-  run: (client: EdClient, input: z.output<S>) => Promise<unknown>,
+  run: (client: EdClient, input: z.output<S>, onThreadScanLimit?: OnThreadScanLimit) => Promise<unknown>,
   args: readonly string[] = [],
 ): EdOperation {
   const description = MCP_TOOL_CATALOG.find(([candidate]) => candidate === name)![1];
@@ -96,7 +100,7 @@ function operation<S extends z.ZodType<Record<string, unknown>>>(
     // Marking progress again changes nothing; answers, submissions and posts cannot be taken back.
     destructive: kind === "write",
     idempotent: kind !== "write",
-    run: run as (client: EdClient, input: Record<string, unknown>) => Promise<unknown>,
+    run: run as EdOperation["run"],
   };
 }
 
@@ -168,8 +172,9 @@ export const ED_OPERATIONS: readonly EdOperation[] = [
   operation("search_threads", "Search threads", "read", z.object({
     ...THREAD_LIST_SHAPE,
     query: z.string().trim().min(1).describe("Words that must all appear (case-insensitive) in title or body."),
-  }), async (client, input) =>
-    (await listThreads(client, threadSince(input))).map(projectThreadSummary), ["courseId", "query"]),
+  }), async (client, input, onThreadScanLimit) =>
+    (await listThreads(client, { ...threadSince(input), onIncomplete: onThreadScanLimit }))
+      .map(projectThreadSummary), ["courseId", "query"]),
 
   operation("get_thread", "Get thread", "read", z.object({
     includeHtml: INCLUDE_HTML,

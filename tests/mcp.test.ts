@@ -69,6 +69,64 @@ describe("stdio MCP adapter", () => {
     expect(new URL(String(fetch.mock.calls[0]?.[0])).searchParams.get("offset")).toBe("30");
   });
 
+  it.each([
+    { pageSize: 100, offset: 0, firstMatch: false },
+    { pageSize: 40, offset: 17, firstMatch: true },
+  ])("reports partial search results and resumes at the raw offset ($pageSize rows/page)", async ({
+    pageSize, offset, firstMatch,
+  }) => {
+    const sample = (fixture("course_threads") as { threads: Array<Record<string, unknown>> }).threads[0]!;
+    const nextOffset = offset + 10 * pageSize;
+    const fetch = vi.fn<FetchLike>().mockImplementation(async (input) => {
+      const pageOffset = Number(new URL(String(input)).searchParams.get("offset"));
+      const count = pageOffset === nextOffset ? 1 : pageSize;
+      const threads = Array.from({ length: count }, (_, i) => ({
+        ...sample,
+        id: 10000 + pageOffset + i,
+        title: (pageOffset === nextOffset || (firstMatch && pageOffset === offset)) && i === 0
+          ? "Late needle"
+          : "Unrelated discussion",
+      }));
+      return new Response(JSON.stringify({ threads }), { status: 200 });
+    });
+    const client = await connect(new EdClient({ fetch, token: "test-token" }));
+    const args = { courseId: 100, offset, query: "needle", sort: "old" };
+    const partial = await client.callTool({ arguments: args, name: "search_threads" });
+
+    expect(parseToolResult(partial)).toEqual(firstMatch
+      ? [expect.objectContaining({ id: 10000 + offset, title: "Late needle" })]
+      : []);
+    expect(partial.content).toHaveLength(2);
+    expect(partial.content).toContainEqual({
+      type: "text",
+      text: expect.stringMatching(new RegExp(`incomplete.*offset: ${nextOffset}`, "i")),
+    });
+    expect(fetch.mock.calls.map(([url]) => Number(new URL(String(url)).searchParams.get("offset"))))
+      .toEqual(Array.from({ length: 10 }, (_, i) => offset + i * pageSize));
+
+    const continued = await client.callTool({
+      arguments: { ...args, offset: nextOffset },
+      name: "search_threads",
+    });
+    expect(parseToolResult(continued)).toEqual([
+      expect.objectContaining({ id: 10000 + nextOffset, title: "Late needle" }),
+    ]);
+    expect(continued.content).toHaveLength(1);
+  });
+
+  it("returns an ordinary empty array when search reaches the end", async () => {
+    const fetch = vi.fn<FetchLike>().mockResolvedValue(
+      new Response(JSON.stringify(fixture("course_threads")), { status: 200 }),
+    );
+    const client = await connect(new EdClient({ fetch, token: "test-token" }));
+    const result = await client.callTool({
+      arguments: { courseId: 100, query: "no-such-term-in-this-fixture" },
+      name: "search_threads",
+    });
+
+    expect(result.content).toEqual([{ type: "text", text: "[]" }]);
+  });
+
   it("applies offset and since to list_threads", async () => {
     const fetch = vi.fn<FetchLike>().mockResolvedValue(
       new Response(JSON.stringify(fixture("course_threads")), { status: 200 })

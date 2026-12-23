@@ -282,10 +282,21 @@ export function createEdMcpServer(runtime: EdMcpRuntime): McpServer {
   for (const spec of OPERATION_SPECS) {
     const { config, isEmpty, isFileOp, mode, operation } = spec;
     const call = (input: Record<string, unknown>, extra: McpToolContext) => runTool(runtime, extra, mode, async (client) => {
-      const result = await operation.run(client, input);
+      let nextOffset: number | undefined;
+      const result = operation.name === "search_threads"
+        ? await operation.run(client, input, (offset) => { nextOffset = offset; })
+        : await operation.run(client, input);
       if (typeof result === "string") return textResult(result);
       if (isFileOp) return fileLinksResult(result as LessonFile[]);
-      return compactMcpPayload(operation.name, input, result);
+      const payload = compactMcpPayload(operation.name, input, result);
+      if (nextOffset === undefined) return payload;
+      // Keep the first block as the original JSON array for existing row consumers.
+      const response = jsonResult(payload);
+      response.content.push({
+        type: "text",
+        text: `Search incomplete: scan limit reached. Call search_threads with the same arguments and offset: ${nextOffset} to continue.`,
+      });
+      return response;
     });
     // A tool without arguments registers without a schema, so tools/list keeps its plain empty object.
     if (isEmpty) {

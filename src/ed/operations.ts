@@ -24,7 +24,8 @@ export interface ThreadListOptions extends ThreadFilterOptions {
   limit: number;
   offset?: number;
   sort: string;
-  onIncomplete?: () => void;
+  /** Called only when the scan cap is reached, with the next unscanned raw offset. */
+  onIncomplete?: (nextOffset: number) => void;
 }
 
 export class EdInputError extends Error {
@@ -202,11 +203,12 @@ export async function listThreads(client: EdClient, options: ThreadListOptions):
           }
         }
       }
-      options.onIncomplete?.();
+      options.onIncomplete?.(offset + THREAD_PAGE_CAP * requestSize);
       return matches.slice(0, options.limit);
     }
 
     const stride = first.rawCount;
+    let nextOffset = offset + stride;
     for (let page = 1; page < THREAD_PAGE_CAP; page += 1) {
       const pageOffset = offset + page * stride;
       const result = await client.fetchFilteredThreadsPage(
@@ -229,6 +231,7 @@ export async function listThreads(client: EdClient, options: ThreadListOptions):
         offset: pageOffset,
       });
       appendUnique(result.matches);
+      nextOffset = pageOffset + result.rawCount;
       if (
         matches.length >= options.limit ||
         result.rawCount < stride ||
@@ -237,7 +240,7 @@ export async function listThreads(client: EdClient, options: ThreadListOptions):
         return matches.slice(0, options.limit);
       }
     }
-    options.onIncomplete?.();
+    options.onIncomplete?.(nextOffset);
     return matches.slice(0, options.limit);
   }
 
@@ -293,19 +296,22 @@ export async function listThreads(client: EdClient, options: ThreadListOptions):
         }
       }
     }
-    options.onIncomplete?.();
+    options.onIncomplete?.(offset + THREAD_PAGE_CAP * requestSize);
     return matches.slice(0, options.limit);
   }
 
   // Upstream returned a smaller fixed page size (e.g. 30): preserve exact stride sequentially.
   const stride = firstPage.length;
+  let nextOffset = offset + stride;
   for (let page = 1; page < THREAD_PAGE_CAP; page += 1) {
+    const pageOffset = offset + page * stride;
     const threads = await client.fetchThreads(courseId, {
       limit: requestSize,
-      offset: offset + page * stride,
+      offset: pageOffset,
       sort: options.sort,
     });
     collect(threads);
+    nextOffset = pageOffset + threads.length;
     if (
       matches.length >= options.limit ||
       threads.length < stride ||
@@ -314,7 +320,7 @@ export async function listThreads(client: EdClient, options: ThreadListOptions):
       return matches.slice(0, options.limit);
     }
   }
-  options.onIncomplete?.();
+  options.onIncomplete?.(nextOffset);
   return matches.slice(0, options.limit);
 }
 
