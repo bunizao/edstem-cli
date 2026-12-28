@@ -6,6 +6,6 @@ export default defineConfig({
     environment: "node",
     restoreMocks: true,
     exclude: ["tests/remote/**", "tests/worker/**"],
-    include: ["tests/**/*.test.ts"],
+    include: ["tests/**/*.test.ts", "evals/**/*.test.ts"],
   },
 });
