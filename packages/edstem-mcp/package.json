@@ -1,0 +1,38 @@
+{
+  "name": "edstem-mcp",
+  "version": "0.1.0",
+  "description": "Local MCP server for Ed Discussion. Starts the server that ships in edstem-cli.",
+  "license": "MIT",
+  "type": "module",
+  "bin": {
+    "edstem-mcp": "index.js"
+  },
+  "files": [
+    "index.js"
+  ],
+  "engines": {
+    "node": ">=20.10"
+  },
+  "dependencies": {
+    "edstem-cli": ">=0.9.1 <1"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/bunizao/edstem-cli.git",
+    "directory": "packages/edstem-mcp"
+  },
+  "homepage": "https://github.com/bunizao/edstem-cli#readme",
+  "bugs": {
+    "url": "https://github.com/bunizao/edstem-cli/issues"
+  },
+  "keywords": [
+    "mcp",
+    "mcp-server",
+    "model-context-protocol",
+    "edstem",
+    "ed-discussion"
+  ],
+  "publishConfig": {
+    "access": "public"
+  }
+}
